@@ -107,13 +107,15 @@ pipeline {
     // findings that have a fix stop the build; both reports are written before it stops.
     stage('Dependencies') {
       environment {
-        TRIVY_CACHE_DIR = "${env.WORKSPACE}/.trivy-cache"   // vulnerability database, kept between builds
+        // Vulnerability database (about 140 MB), kept between builds. Its first download or an update
+        // can take longer than the default timeout of Trivy (5 minutes) on a slow link: --timeout 15m.
+        TRIVY_CACHE_DIR = "${env.WORKSPACE}/.trivy-cache"
       }
       steps {
         runTool(env.TRIVY_IMAGE,
-          'trivy rootfs --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 ' +
+          'trivy rootfs --timeout 15m --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 ' +
           '--format sarif --output trivy-deps-backend.sarif backend/.venv; backend=$?; ' +
-          'trivy fs --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 ' +
+          'trivy fs --timeout 15m --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 ' +
           '--format sarif --output trivy-deps-frontend.sarif frontend; frontend=$?; ' +
           'exit $((backend + frontend))',
           '-e TRIVY_CACHE_DIR')
@@ -136,10 +138,10 @@ pipeline {
       steps {
         sh 'rm -rf .atmos-k8s && git clone --depth 1 --quiet https://github.com/Kernel-Club/atmos-k8s.git .atmos-k8s'
         runTool(env.TRIVY_IMAGE,
-          'trivy config --format sarif --output trivy-config-dockerfiles.sarif ' +
+          'trivy config --timeout 15m --format sarif --output trivy-config-dockerfiles.sarif ' +
           '--file-patterns "dockerfile:.*\\.Dockerfile$" ' +
           '--skip-dirs .atmos-k8s,backend,frontend,.sonar,.scannerwork,.tool-home,.trivy-cache . && ' +
-          'trivy config --format sarif --output trivy-config-chart.sarif .atmos-k8s/charts/atmos',
+          'trivy config --timeout 15m --format sarif --output trivy-config-chart.sarif .atmos-k8s/charts/atmos',
           '-e TRIVY_CACHE_DIR')
       }
       post {

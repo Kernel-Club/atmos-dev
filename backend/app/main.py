@@ -1,14 +1,14 @@
 from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.config import CORS_ORIGINS, OPENWEATHER_API_KEY
+from app.config import APP_VERSION, CORS_ORIGINS, OPENWEATHER_API_KEY
 from app.services.forecast import get_forecast
 from app.services.history import clear_weather_history, get_weather_history
 from app.services.weather import get_weather
 
 app = FastAPI(
     title="Project Atmos API",
-    version="0.1.0",
+    version=APP_VERSION,
 )
 
 app.add_middleware(
@@ -25,6 +25,12 @@ api = APIRouter(prefix="/api")
 @app.get("/health")
 async def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+# Version of the running image: the verification after a deploy waits until it matches the new tag.
+@api.get("/version")
+async def version() -> dict[str, str]:
+    return {"version": APP_VERSION}
 
 
 @api.get("/config-check")

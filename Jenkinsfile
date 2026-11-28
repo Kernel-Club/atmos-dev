@@ -176,7 +176,7 @@ pipeline {
     // Images are built by the Docker Engine of the server (through its socket).
     stage('Build images') {
       steps {
-        sh 'docker build -f backend.Dockerfile -t "$REGISTRY/atmos-backend:$IMAGE_TAG" .'
+        sh 'docker build -f backend.Dockerfile --build-arg APP_VERSION="$IMAGE_TAG" -t "$REGISTRY/atmos-backend:$IMAGE_TAG" .'
         sh 'docker build -f frontend.Dockerfile -t "$REGISTRY/atmos-frontend:$IMAGE_TAG" .'
       }
     }

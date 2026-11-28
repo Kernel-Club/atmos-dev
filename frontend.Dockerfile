@@ -8,7 +8,10 @@ RUN npm ci
 
 COPY frontend/ .
 
-RUN npm run build
+# npm is needed only to build: it is removed from the final image. The running app does not use it,
+# and the copy of npm in the base image brings its own vulnerable libraries.
+RUN npm run build \
+ && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 
 # Unprivileged user: a numeric UID is enough, no account is needed. Above 10000, so it never
 # matches a user of the host (the same UID is set in the Helm chart of atmos-k8s).

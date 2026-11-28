@@ -1,4 +1,4 @@
-// Verification of the deployed Atmos (US-07). Job atmos-verify (atmos-jenkins): started by Flux
+// Verification of the deployed Atmos (US-07). Job develop-cd-checks (atmos-jenkins): started by Flux
 // after a successful upgrade of the HelmRelease (webhook), or by hand. Helm waits until the new pods
 // are ready, so the new version already answers when this pipeline starts.
 // A failure (FAILURE) alerts in Telegram (JenkinsBuildFailed); ZAP warnings only make it UNSTABLE.
@@ -42,6 +42,7 @@ pipeline {
         checkout scm
         // Reports of the previous run must not be read as results of this one.
         sh 'rm -rf deployed-version.txt e2e/playwright-report e2e/test-results e2e/playwright-results.xml zap && mkdir -p .tool-home zap'
+        sh 'cp e2e/zap-rules.conf zap/'   // accepted ZAP rules, read by ZAP from its working folder
       }
     }
 
@@ -89,7 +90,7 @@ pipeline {
             docker run --rm -u 1000:1000 \\
               --mount type=volume,src=jenkins_home,dst=/zap/wrk,volume-subpath="workspace/\$JOB_NAME/zap" \\
               ${env.APP_HOST} ${env.ZAP_IMAGE} \\
-              zap-baseline.py -t "\$APP_URL" -r zap-report.html -J zap-report.json
+              zap-baseline.py -t "\$APP_URL" -c zap-rules.conf -r zap-report.html -J zap-report.json
           """)
           // Exit codes of zap-baseline: 0 nothing, 1 FAIL, 2 only WARN, 3 the scan did not run.
           if (status == 2) {

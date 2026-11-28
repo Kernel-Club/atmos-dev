@@ -1,6 +1,20 @@
 // CI pipeline of Atmos for the on-premise platform (Jenkins on the jenkins server).
 // Checks, tests and packages every change of develop into versioned images in Nexus.
+// Security and quality checks run before the images are built (US-07).
 // The job that runs it is defined in atmos-jenkins.
+
+// Tool images (scanners, Python, Node) run with the workspace of this job only: a subpath of the
+// volume jenkins_home is mounted at the same path. They never see the secrets of Jenkins
+// (/run/secrets) or the rest of jenkins_home, unlike `agent { docker }`, which mounts every volume
+// of the Jenkins container (--volumes-from). HOME is a folder in the workspace, so caches are kept.
+def runTool(String image, String command, String envArgs = '') {
+  sh """
+    docker run --rm -u 1000:1000 \\
+      --mount type=volume,src=jenkins_home,dst="\$WORKSPACE",volume-subpath="workspace/\$JOB_NAME" \\
+      -w "\$WORKSPACE" -e HOME="\$WORKSPACE/.tool-home" ${envArgs} \\
+      --entrypoint sh ${image} -c '${command}'
+  """
+}
 
 pipeline {
   agent any
@@ -9,6 +23,15 @@ pipeline {
     REGISTRY = 'nexus.atmos.lan:5000'
     // Branch from the job parameter (atmos-jenkins); a build without the parameter is develop.
     BUILD_BRANCH = "${params.BRANCH ?: 'develop'}"
+
+    // Tool images, pinned by digest: a tag can be moved to other content, a digest cannot
+    // (the Trivy images were replaced by malware under existing tags in March 2026).
+    GITLEAKS_IMAGE = 'zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f'
+    PYTHON_IMAGE   = 'python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b'
+    NODE_IMAGE     = 'node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a'
+    SONAR_IMAGE    = 'sonarsource/sonar-scanner-cli:12.1.0.3225_8.0.1@sha256:a429d20d22c8d97b9a10ea5585f1c56d2a54796f0ae3da06c7a1a49eec78e6c2'
+    // Same digest on Docker Hub and GHCR (checked before pinning): a copy replaced in one registry would differ.
+    TRIVY_IMAGE    = 'aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb'
   }
 
   options {
@@ -23,6 +46,7 @@ pipeline {
       steps {
         checkout scm
         sh 'git log --oneline -1'
+        sh 'mkdir -p .tool-home'   // HOME of the tool containers (runTool)
         script {
           // Image version: MAJOR.MINOR from the VERSION file, PATCH = number of commits,
           // then the short commit. Counted by Git, so it keeps growing after a rebuild of Jenkins.
@@ -40,36 +64,106 @@ pipeline {
       }
     }
 
-    // Lint and tests run in temporary containers: nothing is installed on the server.
-    // A failed command stops the build.
-    stage('Backend: lint and tests') {
-      agent {
-        docker {
-          image 'python:3.12-slim'
-          reuseNode true          // same workspace as the checkout
+    // Secrets: every commit of the history is checked for leaked keys, tokens and passwords.
+    // --redact keeps the values out of the log and the report; any finding stops the build.
+    stage('Secrets') {
+      steps {
+        runTool(env.GITLEAKS_IMAGE, 'gitleaks git . --redact --no-banner --report-format sarif --report-path gitleaks.sarif')
+      }
+      post {
+        always {
+          // Findings on the build page (Warnings plugin) and the report kept with the build.
+          recordIssues enabledForFailure: true, tools: [sarif(pattern: 'gitleaks.sarif', id: 'gitleaks', name: 'Gitleaks')]
+          archiveArtifacts artifacts: 'gitleaks.sarif', allowEmptyArchive: true
         }
       }
+    }
+
+    // Lint and tests run in temporary containers (runTool): nothing is installed on the server.
+    // A failed command stops the build.
+    stage('Backend: lint and tests') {
       steps {
-        dir('backend') {
-          sh 'python -m venv .venv'
-          sh '.venv/bin/pip install --quiet --no-cache-dir -r requirements.txt'
-          sh '.venv/bin/ruff check .'
-          sh '.venv/bin/pytest'
+        runTool(env.PYTHON_IMAGE, 'cd backend && python -m venv .venv && .venv/bin/pip install --quiet --no-cache-dir -r requirements.txt')
+        runTool(env.PYTHON_IMAGE, 'cd backend && .venv/bin/ruff check .')
+        // Coverage report for the code analysis below
+        runTool(env.PYTHON_IMAGE, 'cd backend && .venv/bin/pytest --cov=app --cov-report=xml:coverage.xml --junitxml=pytest.xml')
+      }
+      post {
+        always {
+          junit testResults: 'backend/pytest.xml', allowEmptyResults: true
         }
       }
     }
 
     stage('Frontend: lint') {
-      agent {
-        docker {
-          image 'node:22-alpine'
-          reuseNode true
-        }
+      steps {
+        runTool(env.NODE_IMAGE, 'cd frontend && npm ci --no-audit --no-fund')
+        runTool(env.NODE_IMAGE, 'cd frontend && npm run lint')
+      }
+    }
+
+    // Dependencies: known vulnerabilities in the libraries. Python: the packages really installed in
+    // backend/.venv, because requirements.txt has no versions; npm: package-lock.json. Critical or high
+    // findings that have a fix stop the build; both reports are written before it stops.
+    stage('Dependencies') {
+      environment {
+        // Vulnerability database (about 140 MB), kept between builds. Its first download or an update
+        // can take longer than the default timeout of Trivy (5 minutes) on a slow link: --timeout 15m.
+        TRIVY_CACHE_DIR = "${env.WORKSPACE}/.trivy-cache"
       }
       steps {
-        dir('frontend') {
-          sh 'npm ci --no-audit --no-fund'
-          sh 'npm run lint'
+        runTool(env.TRIVY_IMAGE,
+          'trivy rootfs --timeout 15m --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 ' +
+          '--format sarif --output trivy-deps-backend.sarif backend/.venv; backend=$?; ' +
+          'trivy fs --timeout 15m --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 ' +
+          '--format sarif --output trivy-deps-frontend.sarif frontend; frontend=$?; ' +
+          'exit $((backend + frontend))',
+          '-e TRIVY_CACHE_DIR')
+      }
+      post {
+        always {
+          recordIssues enabledForFailure: true, tools: [sarif(pattern: 'trivy-deps-*.sarif', id: 'trivy-deps', name: 'Trivy: dependencies')]
+          archiveArtifacts artifacts: 'trivy-deps-*.sarif', allowEmptyArchive: true
+        }
+      }
+    }
+
+    // Configuration: insecure settings in the Dockerfiles of atmos-dev and in the Helm chart of
+    // atmos-k8s (public repository, cloned without a credential). Findings are reported on the
+    // build page; they do not stop the build.
+    stage('Configuration') {
+      environment {
+        TRIVY_CACHE_DIR = "${env.WORKSPACE}/.trivy-cache"
+      }
+      steps {
+        sh 'rm -rf .atmos-k8s && git clone --depth 1 --quiet https://github.com/Kernel-Club/atmos-k8s.git .atmos-k8s'
+        runTool(env.TRIVY_IMAGE,
+          'trivy config --timeout 15m --format sarif --output trivy-config-dockerfiles.sarif ' +
+          '--file-patterns "dockerfile:.*\\.Dockerfile$" ' +
+          '--skip-dirs .atmos-k8s,backend,frontend,.sonar,.scannerwork,.tool-home,.trivy-cache . && ' +
+          'trivy config --timeout 15m --format sarif --output trivy-config-chart.sarif .atmos-k8s/charts/atmos',
+          '-e TRIVY_CACHE_DIR')
+      }
+      post {
+        always {
+          recordIssues enabledForFailure: true, tools: [sarif(pattern: 'trivy-config-*.sarif', id: 'trivy-config', name: 'Trivy: configuration')]
+          archiveArtifacts artifacts: 'trivy-config-*.sarif', allowEmptyArchive: true
+        }
+      }
+    }
+
+    // Code analysis: bugs, vulnerabilities and code smells with the test coverage in SonarQube Cloud
+    // (settings in sonar-project.properties). The scanner waits for the quality gate; a failed gate
+    // stops the build. Each branch is a separate branch in SonarQube Cloud.
+    stage('Code analysis') {
+      environment {
+        SONAR_USER_HOME = "${env.WORKSPACE}/.sonar"   // cache of the analyzers, kept between builds
+      }
+      steps {
+        withCredentials([string(credentialsId: 'sonar-token', variable: 'SONAR_TOKEN')]) {
+          // -e NAME passes the value from the environment of this step: the token is not in the command
+          runTool(env.SONAR_IMAGE, 'sonar-scanner -Dsonar.branch.name="$BUILD_BRANCH"',
+                  '-e SONAR_TOKEN -e SONAR_USER_HOME -e BUILD_BRANCH')
         }
       }
     }

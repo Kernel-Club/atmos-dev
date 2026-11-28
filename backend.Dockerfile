@@ -1,5 +1,9 @@
 FROM python:3.12-slim
 
+# No .pyc files and no output buffering: in the cluster the root filesystem is read-only.
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
 WORKDIR /app
 
 COPY backend/requirements.txt .
@@ -7,6 +11,10 @@ COPY backend/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY backend/app ./app
+
+# Unprivileged user: a numeric UID is enough, no account is needed. Above 10000, so it never
+# matches a user of the host (the same UID is set in the Helm chart of atmos-k8s).
+USER 10001:10001
 
 EXPOSE 8000
 

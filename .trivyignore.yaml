@@ -1,0 +1,7 @@
+# Trivy findings in the Dockerfiles that are accepted on purpose (US-07).
+# After expired_at the finding is reported again: review the decision, then extend the date or fix the finding.
+misconfigurations:
+  - id: DS-0026
+    statement: >-
+      No HEALTHCHECK: the images run in Kubernetes, where readiness and liveness probes check the pods.
+    expired_at: 2027-05-28

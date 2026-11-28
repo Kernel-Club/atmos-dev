@@ -32,6 +32,9 @@ pipeline {
     SONAR_IMAGE    = 'sonarsource/sonar-scanner-cli:12.1.0.3225_8.0.1@sha256:a429d20d22c8d97b9a10ea5585f1c56d2a54796f0ae3da06c7a1a49eec78e6c2'
     // Same digest on Docker Hub and GHCR (checked before pinning): a copy replaced in one registry would differ.
     TRIVY_IMAGE    = 'aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb'
+    // Checks of `trivy config`, an exact release: without it Trivy downloads the newest checks, so
+    // results differ between machines and days. Tags of this repository cannot be overwritten.
+    TRIVY_CHECKS   = 'docker.io/aquasec/trivy-checks:2.3.0'
   }
 
   options {
@@ -137,13 +140,14 @@ pipeline {
         TRIVY_CACHE_DIR = "${env.WORKSPACE}/.trivy-cache"
       }
       steps {
-        sh 'rm -rf .atmos-k8s && git clone --depth 1 --quiet https://github.com/Kernel-Club/atmos-k8s.git .atmos-k8s'
+        // The cached checks are removed, so Trivy loads exactly TRIVY_CHECKS (a few MB).
+        sh 'rm -rf .atmos-k8s .trivy-cache/policy && git clone --depth 1 --quiet https://github.com/Kernel-Club/atmos-k8s.git .atmos-k8s'
         runTool(env.TRIVY_IMAGE,
-          'trivy config --timeout 15m --ignorefile .trivyignore.yaml --format sarif --output trivy-config-dockerfiles.sarif ' +
+          'trivy config --timeout 15m --checks-bundle-repository "$TRIVY_CHECKS" --ignorefile .trivyignore.yaml --format sarif --output trivy-config-dockerfiles.sarif ' +
           '--file-patterns "dockerfile:.*\\.Dockerfile$" ' +
           '--skip-dirs .atmos-k8s,backend,frontend,.sonar,.scannerwork,.tool-home,.trivy-cache . && ' +
-          'trivy config --timeout 15m --ignorefile .atmos-k8s/.trivyignore.yaml --format sarif --output trivy-config-chart.sarif .atmos-k8s/charts/atmos',
-          '-e TRIVY_CACHE_DIR')
+          'trivy config --timeout 15m --checks-bundle-repository "$TRIVY_CHECKS" --ignorefile .atmos-k8s/.trivyignore.yaml --format sarif --output trivy-config-chart.sarif .atmos-k8s/charts/atmos',
+          '-e TRIVY_CACHE_DIR -e TRIVY_CHECKS')
       }
       post {
         always {
@@ -174,6 +178,35 @@ pipeline {
       steps {
         sh 'docker build -f backend.Dockerfile -t "$REGISTRY/atmos-backend:$IMAGE_TAG" .'
         sh 'docker build -f frontend.Dockerfile -t "$REGISTRY/atmos-frontend:$IMAGE_TAG" .'
+      }
+    }
+
+    // Scan images: known vulnerabilities in the built images (OS packages of the base image and the
+    // installed libraries), before anything reaches Nexus. Critical or high findings with a fix
+    // stop the build. Trivy gets each image as a file: its container has no access to the Docker socket.
+    stage('Scan images') {
+      environment {
+        TRIVY_CACHE_DIR = "${env.WORKSPACE}/.trivy-cache"
+      }
+      steps {
+        sh '''
+          docker save -o backend-image.tar "$REGISTRY/atmos-backend:$IMAGE_TAG"
+          docker save -o frontend-image.tar "$REGISTRY/atmos-frontend:$IMAGE_TAG"
+        '''
+        runTool(env.TRIVY_IMAGE,
+          'trivy image --timeout 15m --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 ' +
+          '--format sarif --output trivy-image-backend.sarif --input backend-image.tar; backend=$?; ' +
+          'trivy image --timeout 15m --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 ' +
+          '--format sarif --output trivy-image-frontend.sarif --input frontend-image.tar; frontend=$?; ' +
+          'exit $((backend + frontend))',
+          '-e TRIVY_CACHE_DIR')
+      }
+      post {
+        always {
+          sh 'rm -f backend-image.tar frontend-image.tar'
+          recordIssues enabledForFailure: true, tools: [sarif(pattern: 'trivy-image-*.sarif', id: 'trivy-image', name: 'Trivy: images')]
+          archiveArtifacts artifacts: 'trivy-image-*.sarif', allowEmptyArchive: true
+        }
       }
     }
 

@@ -119,3 +119,4 @@ coverage.xml
 .tool-home/
 .trivy-cache/
 .atmos-k8s/
+*-image.tar

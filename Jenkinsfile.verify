@@ -1,0 +1,111 @@
+// Verification of the deployed Atmos (US-07). Job atmos-verify (atmos-jenkins): started by Flux
+// after a successful upgrade of the HelmRelease (webhook), or by hand. Helm waits until the new pods
+// are ready, so the new version already answers when this pipeline starts.
+// A failure (FAILURE) alerts in Telegram (JenkinsBuildFailed); ZAP warnings only make it UNSTABLE.
+
+// Same isolation as in the Jenkinsfile: tool containers get only the workspace of this job.
+// extraArgs: environment variables and the address of atmos.lan (no DNS server in the home network).
+def runTool(String image, String command, String extraArgs = '') {
+  sh """
+    docker run --rm -u 1000:1000 \\
+      --mount type=volume,src=jenkins_home,dst="\$WORKSPACE",volume-subpath="workspace/\$JOB_NAME" \\
+      -w "\$WORKSPACE" -e HOME="\$WORKSPACE/.tool-home" ${extraArgs} \\
+      --entrypoint sh ${image} -c '${command}'
+  """
+}
+
+pipeline {
+  agent any
+
+  environment {
+    APP_URL = 'http://atmos.lan'
+    // ATMOS_APP_ADDRESS: address of atmos.lan (Traefik of the cluster), set for Jenkins by atmos-ansible.
+    APP_HOST = "--add-host atmos.lan:${env.ATMOS_APP_ADDRESS}"
+
+    // Tool images, pinned by digest (see the Jenkinsfile).
+    PYTHON_IMAGE     = 'python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b'
+    // Same version as @playwright/test in e2e/package.json: the image carries the browsers of that version.
+    PLAYWRIGHT_IMAGE = 'mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579'
+    ZAP_IMAGE        = 'ghcr.io/zaproxy/zaproxy:stable@sha256:9624669db72f54d86c4b46a7064518bd9bf79d8c61a4c31befa9923489f328af'
+  }
+
+  options {
+    skipDefaultCheckout()
+    disableConcurrentBuilds()
+    buildDiscarder(logRotator(numToKeepStr: '20'))
+    timeout(time: 20, unit: 'MINUTES')
+  }
+
+  stages {
+    stage('Checkout') {
+      steps {
+        checkout scm
+        // Reports of the previous run must not be read as results of this one.
+        sh 'rm -rf deployed-version.txt e2e/playwright-report e2e/test-results e2e/playwright-results.xml zap && mkdir -p .tool-home zap'
+      }
+    }
+
+    // Smoke: the page, the version, weather and forecast through the API (e2e/smoke.py).
+    stage('Smoke') {
+      steps {
+        runTool(env.PYTHON_IMAGE, 'python e2e/smoke.py', "-e APP_URL ${env.APP_HOST}")
+      }
+      post {
+        always {
+          script {
+            // The build is named after the version it checked.
+            if (fileExists('deployed-version.txt')) {
+              currentBuild.displayName = "#${env.BUILD_NUMBER} ${readFile('deployed-version.txt').trim()}"
+            }
+          }
+        }
+      }
+    }
+
+    // Browser: the main path of a user in Chromium (e2e/tests). On a failure the report keeps a
+    // screenshot and a trace of every step.
+    stage('Browser tests') {
+      steps {
+        runTool(env.PLAYWRIGHT_IMAGE,
+          'cd e2e && npm ci --no-audit --no-fund && npx playwright test',
+          "-e APP_URL --ipc=host ${env.APP_HOST}")
+      }
+      post {
+        always {
+          junit testResults: 'e2e/playwright-results.xml', allowEmptyResults: true
+          // The HTML report needs JavaScript, which the Jenkins pages block: downloaded from the build.
+          archiveArtifacts artifacts: 'e2e/playwright-report/**, e2e/test-results/**', allowEmptyArchive: true
+        }
+      }
+    }
+
+    // Security: ZAP baseline, a passive scan of the running application (no attacks).
+    // FAIL findings stop the build; WARN findings make it UNSTABLE (visible, no alert).
+    stage('Security scan') {
+      steps {
+        script {
+          // ZAP writes its reports to /zap/wrk: the folder zap of the workspace is mounted there.
+          def status = sh(returnStatus: true, script: """
+            docker run --rm -u 1000:1000 \\
+              --mount type=volume,src=jenkins_home,dst=/zap/wrk,volume-subpath="workspace/\$JOB_NAME/zap" \\
+              ${env.APP_HOST} ${env.ZAP_IMAGE} \\
+              zap-baseline.py -t "\$APP_URL" -r zap-report.html -J zap-report.json
+          """)
+          // Exit codes of zap-baseline: 0 nothing, 1 FAIL, 2 only WARN, 3 the scan did not run.
+          if (status == 2) {
+            unstable('ZAP found warnings (see the ZAP report)')
+          } else if (status != 0) {
+            error("ZAP baseline failed with exit code ${status} (see the ZAP report)")
+          }
+        }
+      }
+      post {
+        always {
+          publishHTML(target: [reportName: 'ZAP report', reportDir: 'zap', reportFiles: 'zap-report.html',
+                               keepAll: true, alwaysLinkToLastBuild: true, allowMissing: true])
+          archiveArtifacts artifacts: 'zap/zap-report.*', allowEmptyArchive: true
+        }
+      }
+    }
+  }
+}

@@ -188,7 +188,7 @@ SSH from the Mac to every server (port 22) is not drawn.
 
 Nexus has separate users: Jenkins can push; the cluster and Flux can only pull; Prometheus can only read the metrics. The metrics of Jenkins and Nexus are read through Traefik over HTTPS; the Jenkins path `/prometheus` answers without login, so Traefik allows it only from the cluster nodes. The main choices are explained in [ADR-001 Platform](ADR/001-platform-k3s.md), [ADR-002 CI/CD](ADR/002-cicd.md) and [ADR-003 Ingress](ADR/003-ingress-traefik.md).
 
-**Alerts** (rules in `monitoring/prometheus-values.yaml` of `atmos-k8s`): a target does not answer, less than 15 % free disk (servers and host PC), memory above 90 % for 10 minutes (servers; the host PC is full by design), a node not Ready, a pod restarting in a loop, the platform certificate expiring in less than 30 days, a failed Jenkins build. Alertmanager sends one message per problem and server, a reminder every 4 hours while it lasts and a message when it is resolved.
+**Alerts** (rules in `clusters/atmos/monitoring/prometheus.yaml` of `atmos-k8s`): a target does not answer, less than 15 % free disk (servers and host PC), memory above 90 % for 10 minutes (servers; the host PC is full by design), a node not Ready, a pod restarting in a loop, the platform certificate expiring in less than 30 days, a failed Jenkins build. Alertmanager sends one message per problem and server, a reminder every 4 hours while it lasts and a message when it is resolved.
 
 ## 6. Delivery flow
 

@@ -30,6 +30,8 @@ pipeline {
     PYTHON_IMAGE   = 'python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b'
     NODE_IMAGE     = 'node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a'
     SONAR_IMAGE    = 'sonarsource/sonar-scanner-cli:12.1.0.3225_8.0.1@sha256:a429d20d22c8d97b9a10ea5585f1c56d2a54796f0ae3da06c7a1a49eec78e6c2'
+    // Same digest on Docker Hub and GHCR (checked before pinning): a copy replaced in one registry would differ.
+    TRIVY_IMAGE    = 'aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb'
   }
 
   options {
@@ -97,6 +99,54 @@ pipeline {
       steps {
         runTool(env.NODE_IMAGE, 'cd frontend && npm ci --no-audit --no-fund')
         runTool(env.NODE_IMAGE, 'cd frontend && npm run lint')
+      }
+    }
+
+    // Dependencies: known vulnerabilities in the libraries. Python: the packages really installed in
+    // backend/.venv, because requirements.txt has no versions; npm: package-lock.json. Critical or high
+    // findings that have a fix stop the build; both reports are written before it stops.
+    stage('Dependencies') {
+      environment {
+        TRIVY_CACHE_DIR = "${env.WORKSPACE}/.trivy-cache"   // vulnerability database, kept between builds
+      }
+      steps {
+        runTool(env.TRIVY_IMAGE,
+          'trivy rootfs --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 ' +
+          '--format sarif --output trivy-deps-backend.sarif backend/.venv; backend=$?; ' +
+          'trivy fs --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 ' +
+          '--format sarif --output trivy-deps-frontend.sarif frontend; frontend=$?; ' +
+          'exit $((backend + frontend))',
+          '-e TRIVY_CACHE_DIR')
+      }
+      post {
+        always {
+          recordIssues enabledForFailure: true, tools: [sarif(pattern: 'trivy-deps-*.sarif', id: 'trivy-deps', name: 'Trivy: dependencies')]
+          archiveArtifacts artifacts: 'trivy-deps-*.sarif', allowEmptyArchive: true
+        }
+      }
+    }
+
+    // Configuration: insecure settings in the Dockerfiles of atmos-dev and in the Helm chart of
+    // atmos-k8s (public repository, cloned without a credential). Findings are reported on the
+    // build page; they do not stop the build.
+    stage('Configuration') {
+      environment {
+        TRIVY_CACHE_DIR = "${env.WORKSPACE}/.trivy-cache"
+      }
+      steps {
+        sh 'rm -rf .atmos-k8s && git clone --depth 1 --quiet https://github.com/Kernel-Club/atmos-k8s.git .atmos-k8s'
+        runTool(env.TRIVY_IMAGE,
+          'trivy config --format sarif --output trivy-config-dockerfiles.sarif ' +
+          '--file-patterns "dockerfile:.*\\.Dockerfile$" ' +
+          '--skip-dirs .atmos-k8s,backend,frontend,.sonar,.scannerwork,.tool-home,.trivy-cache . && ' +
+          'trivy config --format sarif --output trivy-config-chart.sarif .atmos-k8s/charts/atmos',
+          '-e TRIVY_CACHE_DIR')
+      }
+      post {
+        always {
+          recordIssues enabledForFailure: true, tools: [sarif(pattern: 'trivy-config-*.sarif', id: 'trivy-config', name: 'Trivy: configuration')]
+          archiveArtifacts artifacts: 'trivy-config-*.sarif', allowEmptyArchive: true
+        }
       }
     }
 

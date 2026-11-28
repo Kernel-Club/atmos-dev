@@ -117,3 +117,5 @@ coverage.xml
 .scannerwork/
 .sonar/
 .tool-home/
+.trivy-cache/
+.atmos-k8s/

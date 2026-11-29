@@ -41,3 +41,6 @@ Application risks (OpenWeather, MongoDB, Redis unavailable) are the same as in t
 | Checks depend on outside services (SonarQube Cloud, OpenWeather, registries, the Trivy database) | A check fails without a problem in the code: a false alert | The Trivy database is cached between builds with a 15 minutes timeout; the log of the stage shows the reason; the build is started again by hand |
 | A test branch fails on purpose in `test-ci-branches` | `JenkinsBuildFailed` alerts in Telegram although `develop` is fine | The alert names the job; it is resolved by the next good build of that job |
 | Token of the webhook of `develop-cd-checks` leaked | Someone in the cluster network can start the checks (load, no changes) | The path is allowed only from the cluster nodes; token in Ansible Vault; rotation: new token in Vault, `site.yml --tags jenkins`, then the Secret `verify-webhook` |
+
+
+test Realise

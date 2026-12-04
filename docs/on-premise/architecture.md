@@ -68,7 +68,7 @@ On `nexus-traefik` and `jenkins`, Ansible runs the containers directly; no orche
 **Rebuild:**
 - **Whole platform:** restore the `clean` snapshots or run `vagrant destroy` and `vagrant up`, then `site.yml`. Jenkins comes back with its jobs and `develop-ci` starts the first build by itself (Nexus is empty, the application cannot start without images). Secrets of the cluster are not in Git, so then by hand:
   1. Create the Kubernetes Secrets (README of `atmos-k8s`; the platform ones from Ansible Vault).
-  2. Bootstrap Flux with a new short-lived token, switch it to the GitHub App and revoke the token; Flux installs the application and monitoring from `atmos-k8s`.
+  2. Bootstrap Flux with a new short-lived token, switch it to the token of the bot account `atmos-bot` and revoke the bootstrap token; Flux installs the application and monitoring from `atmos-k8s`.
 - **Only `jenkins`:** run `site.yml`. The jobs come back by themselves; image versions are counted from Git, so they keep growing.
 - **Only `nexus-traefik`:** running pods continue, but Nexus is empty. Run `site.yml` and start one Jenkins build. The Nexus users come from Ansible Vault, so the credentials in Jenkins and the cluster stay valid.
 - **Only `k8s-w1`:** run `kubectl delete node k8s-w1` first, otherwise k3s rejects the new node (old node password).
@@ -185,7 +185,7 @@ SSH from the Mac to every server (port 22) is not drawn.
 | Private CA key | Only on the Mac (`~/.atmos/pki`), with a backup outside the Mac |
 | OpenWeather key, MongoDB password, Flux registry credentials | Kubernetes Secrets created by hand |
 | Grafana admin password, Nexus metrics password, Telegram bot token | Ansible Vault in `atmos-ansible`, copied by hand into Kubernetes Secrets |
-| Private key of the GitHub App `atmos-flux` (write access to `atmos-k8s` only) | Ansible Vault in `atmos-ansible`, copied by hand into a Kubernetes Secret |
+| Git token of the bot account `atmos-bot` for Flux (fine-grained: `atmos-k8s` only, Contents read and write, expires) | Ansible Vault in `atmos-ansible`, copied by hand into a Kubernetes Secret |
 | GitHub token for the Flux bootstrap | used once, then revoked |
 | SonarQube Cloud token, token of the webhook that starts `develop-cd-checks` | Ansible Vault in `atmos-ansible`; the webhook address with its token is copied by hand into a Kubernetes Secret for Flux |
 

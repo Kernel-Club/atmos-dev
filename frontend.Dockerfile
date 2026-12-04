@@ -1,5 +1,9 @@
 FROM node:22-alpine
 
+# Security fixes of the Alpine packages that are not yet in the base image (the build stops on
+# fixable findings, Scan images in the Jenkinsfile). --no-cache keeps no package index in the image.
+RUN apk upgrade --no-cache
+
 WORKDIR /app
 
 COPY frontend/package*.json ./

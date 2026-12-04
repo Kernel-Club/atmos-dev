@@ -1,16 +1,17 @@
 // CI pipeline of Atmos for the on-premise platform (Jenkins on the jenkins server).
-// Checks, tests and packages every change of develop into versioned images in Nexus.
-// Security and quality checks run before the images are built (US-07).
-// The job that runs it is defined in atmos-jenkins.
+// Job CICDelivery (multibranch, defined in atmos-jenkins): checks every pull request and packages every
+// change of develop into versioned images in Nexus. Security and quality checks run before the images are built.
 
 // Tool images (scanners, Python, Node) run with the workspace of this job only: a subpath of the
 // volume jenkins_home is mounted at the same path. They never see the secrets of Jenkins
 // (/run/secrets) or the rest of jenkins_home, unlike `agent { docker }`, which mounts every volume
 // of the Jenkins container (--volumes-from). HOME is a folder in the workspace, so caches are kept.
+// The subpath is the workspace relative to jenkins_home: a branch of a multibranch job has a folder like
+// workspace/CICDelivery_PR-12, not the job name (CICDelivery/PR-12).
 def runTool(String image, String command, String envArgs = '') {
   sh """
     docker run --rm -u 1000:1000 \\
-      --mount type=volume,src=jenkins_home,dst="\$WORKSPACE",volume-subpath="workspace/\$JOB_NAME" \\
+      --mount type=volume,src=jenkins_home,dst="\$WORKSPACE",volume-subpath="\${WORKSPACE#/var/jenkins_home/}" \\
       -w "\$WORKSPACE" -e HOME="\$WORKSPACE/.tool-home" ${envArgs} \\
       --entrypoint sh ${image} -c '${command}'
   """
@@ -21,8 +22,8 @@ pipeline {
 
   environment {
     REGISTRY = 'nexus.atmos.lan:5000'
-    // Branch from the job parameter (atmos-jenkins); a build without the parameter is develop.
-    BUILD_BRANCH = "${params.BRANCH ?: 'develop'}"
+    // Branch of the multibranch job: develop, or PR-<number> for a pull request.
+    BUILD_BRANCH = "${env.BRANCH_NAME}"
 
     // Tool images, pinned by digest: a tag can be moved to other content, a digest cannot
     // (the Trivy images were replaced by malware under existing tags in March 2026).
@@ -60,7 +61,7 @@ pipeline {
           env.IMAGE_TAG = "${majorMinor}.${commits}-${commit}"
           currentBuild.displayName = "#${env.BUILD_NUMBER} ${env.IMAGE_TAG}"
           if (env.BUILD_BRANCH != 'develop') {
-            // A test branch: all checks run, but no image is published (see the stage below).
+            // A pull request: all checks run, but no image is published (see the stage below).
             currentBuild.displayName += " (${env.BUILD_BRANCH}, not published)"
           }
         }
@@ -212,7 +213,7 @@ pipeline {
     }
 
     // Delivery: the images are published to Nexus, ready for deployment (by Flux).
-    // Only develop publishes: Flux deploys every new tag, so a test branch must never reach Nexus.
+    // Only develop publishes: Flux deploys every new tag to dev, so a pull request must never reach Nexus.
     stage('Publish images') {
       when {
         expression { env.BUILD_BRANCH == 'develop' }

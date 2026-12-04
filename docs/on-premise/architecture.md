@@ -87,7 +87,7 @@ Host RAM: 15.8 GB; about 11 GB are available for the servers. VirtualBox reserve
 | `k8s-w1` | 2 | 3.5 GB | 64 GB | — |
 | **Total** | **8 of 8** | **11.5 GB** | **256 GB (dynamic)** | |
 
-Every server needs 2 vCPUs: with one vCPU the box kernel hangs early in boot. The servers are idle most of the time, so 8 vCPUs on 8 host threads are acceptable. The disks come from the box: 64 GB each, dynamically allocated, so they use only what is written. They are on drive D: (about 110 GB free); the planned use at full load is about 140 GB, so free disk space is watched.
+Every server needs 2 vCPUs: with one vCPU the box kernel hangs early in boot. The servers are idle most of the time, so 8 vCPUs on 8 host threads are acceptable. The disks come from the box: 64 GB each, dynamically allocated, so they use only what is written. Inside, the installer of the box gave the root volume (`/`, LVM) only 31 GB; the other 31 GB stay free in the volume group `ubuntu-vg` and can be added to `/` when needed (checked on `jenkins`; all servers use the same box). They are on drive D: (about 110 GB free); the planned use at full load is about 140 GB, so free disk space is watched.
 
 | Server | Component | RAM (limit) | Disk |
 |---|---|---:|---:|

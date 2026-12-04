@@ -47,7 +47,7 @@ Flux writes the new tag into `spec.values` of the HelmRelease. The tag is not ke
 |---|---|
 | Jenkins | read `atmos-dev`; push to Nexus |
 | Cluster nodes and Flux | pull from Nexus |
-| Flux | read and write `atmos-k8s` only (GitHub App of the organization) |
+| Flux | read and write `atmos-k8s` only (token of the bot account `atmos-bot`) |
 
 ### Rollback
 
@@ -77,7 +77,7 @@ Suspend the image update automation, revert the tag commit in `atmos-k8s`, and r
 - **Positive:** the cluster pulls its state; no inbound access from CI to the cluster.
 - **Trade-off:** a build starts up to one polling interval after the commit.
 - **Trade-off:** the registry uses a self-signed certificate. The CA must be trusted by Docker on `jenkins`, by k3s on the nodes and by Flux.
-- **Trade-off:** Flux writes to `atmos-k8s` through a GitHub App (deploy keys are turned off by the policy of the organization). The App is installed only on that repository with contents read and write; Flux gets a token for one hour at a time from its private key, so no long-lived token is stored.
+- **Trade-off:** Flux writes to `atmos-k8s` with a fine-grained token of the bot account `atmos-bot` (deploy keys are turned off by the policy of the organization; native GitHub integrations such as GitHub Apps are not used by the on-premise platform). The token is limited to `atmos-k8s` and Contents read and write, approved by an owner and expires (at most 366 days, policy of the organization), so it must be rotated. A GitHub App would issue tokens for one hour only; this is the price of not depending on a native integration.
 - **Trade-off:** a rollback needs two steps (suspend automation, revert).
 - **Trade-off:** Jenkins builds with the Docker socket of `jenkins`, which gives it root rights on that VM. Jenkins is reachable only through Traefik: `ufw` accepts port 8080 only from `nexus-traefik`.
 - **Trade-off:** the version comes from the commit count of `develop`. Rewriting the history of `develop` (force push) would lower it, so `develop` is changed only through Pull Requests.

@@ -1,10 +1,14 @@
-// Verification of the deployed Atmos (US-07). Job Dev-Verify (atmos-jenkins): started by Flux
-// after a successful upgrade of the HelmRelease (webhook), or by hand. Helm waits until the new pods
-// are ready, so the new version already answers when this pipeline starts.
+// Verification of the deployed Atmos. Jobs Dev-Verify and Prod-Verify (atmos-jenkins), started by Flux
+// after a successful upgrade of the HelmRelease of their namespace (webhook), or by hand. Helm waits until
+// the new pods are ready, so the new version already answers when this pipeline starts.
+// The job parameter VERIFY_ENV: dev (default) runs smoke, browser tests and ZAP on dev.atmos.lan;
+// prod runs smoke on atmos.lan (the same image already passed everything in dev).
+// After dev, the result is a commit status atmos/dev-verify on the checked commit of develop (required on the
+// pull request develop → main), and a green dev opens that pull request if none is open (bot atmos-bot13).
 // A failure (FAILURE) alerts in Telegram (JenkinsBuildFailed); ZAP warnings only make it UNSTABLE.
 
 // Same isolation as in the Jenkinsfile: tool containers get only the workspace of this job.
-// extraArgs: environment variables and the address of dev.atmos.lan (no DNS server in the home network).
+// extraArgs: environment variables and the address of the application (no DNS server in the home network).
 def runTool(String image, String command, String extraArgs = '') {
   sh """
     docker run --rm -u 1000:1000 \\
@@ -14,14 +18,60 @@ def runTool(String image, String command, String extraArgs = '') {
   """
 }
 
+// GitHub API of atmos-dev with the token of atmos-bot13 (credential github-bot: Commit statuses and
+// Pull requests read and write). The body is written to a file, so no quoting of JSON in the shell.
+def githubApi(String method, String path, Map body = null) {
+  if (body != null) {
+    writeFile(file: '.github-body.json', text: groovy.json.JsonOutput.toJson(body))
+  }
+  withCredentials([usernamePassword(credentialsId: 'github-bot', usernameVariable: 'GH_USER', passwordVariable: 'GH_TOKEN')]) {
+    return sh(returnStdout: true, script: '''curl -sS --fail-with-body -X ''' + method +
+      ''' -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" ''' +
+      (body != null ? '--data @.github-body.json ' : '') +
+      '''"https://api.github.com/repos/Kernel-Club/atmos-dev''' + path + '"').trim()
+  }
+}
+
+// Commit status atmos/dev-verify on the commit of develop that dev runs (from the deployed version
+// <MAJOR.MINOR>.<commits>-<short sha>). Required on the pull request develop → main: only a commit
+// verified in dev can be released.
+def reportDevVerify(String state) {
+  if (env.VERIFY_ENV != 'dev' || !fileExists('deployed-version.txt')) {
+    return
+  }
+  def version = readFile('deployed-version.txt').trim()
+  def commit = sh(returnStdout: true, script: "git rev-parse '${version.tokenize('-').last()}^{commit}'").trim()
+  githubApi('POST', "/statuses/${commit}", [
+    state: state, context: 'atmos/dev-verify', target_url: env.BUILD_URL,
+    description: (state == 'success' ? "Verified in dev: ${version}" : "Failed in dev: ${version}").toString()])
+}
+
+// A green dev opens the pull request develop → main if none is open. Merging it releases the image
+// verified in dev to prod (same image, no rebuild). An open one is kept: its status follows develop.
+def openReleasePullRequest() {
+  if (env.VERIFY_ENV != 'dev') {
+    return
+  }
+  def open = githubApi('GET', '/pulls?state=open&base=main&head=Kernel-Club:develop')
+  if (open == '[]') {
+    githubApi('POST', '/pulls', [
+      title: 'Release develop to prod', head: 'develop', base: 'main',
+      body: 'Opened by Dev-Verify after a green check of dev (' + readFile('deployed-version.txt').trim() + ').\n\n' +
+            'Merging releases the image verified in dev to prod: the same image gets a release tag, no rebuild. ' +
+            'The required status atmos/dev-verify shows the last commit of develop verified in dev.'])
+  }
+}
+
 pipeline {
   agent any
 
   environment {
-    // The application in the namespace dev (every new image of develop).
-    APP_URL = 'http://dev.atmos.lan'
+    // dev (every new image of develop) or prod (releases): parameter of the job, its default set in atmos-jenkins.
+    VERIFY_ENV = "${params.VERIFY_ENV ?: 'dev'}"
+    APP_NAME = "${(params.VERIFY_ENV ?: 'dev') == 'prod' ? 'atmos.lan' : 'dev.atmos.lan'}"
+    APP_URL = "http://${APP_NAME}"
     // ATMOS_APP_ADDRESS: address of Traefik of the cluster (dev.atmos.lan and atmos.lan), set for Jenkins by atmos-ansible.
-    APP_HOST = "--add-host dev.atmos.lan:${env.ATMOS_APP_ADDRESS}"
+    APP_HOST = "--add-host ${APP_NAME}:${env.ATMOS_APP_ADDRESS}"
 
     // Tool images, pinned by digest (see the Jenkinsfile).
     PYTHON_IMAGE     = 'python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b'
@@ -67,6 +117,7 @@ pipeline {
     // Browser: the main path of a user in Chromium (e2e/tests). On a failure the report keeps a
     // screenshot and a trace of every step.
     stage('Browser tests') {
+      when { expression { env.VERIFY_ENV == 'dev' } }
       steps {
         runTool(env.PLAYWRIGHT_IMAGE,
           'cd e2e && npm ci --no-audit --no-fund && npx playwright test',
@@ -84,6 +135,7 @@ pipeline {
     // Security: ZAP baseline, a passive scan of the running application (no attacks).
     // FAIL findings stop the build; WARN findings make it UNSTABLE (visible, no alert).
     stage('Security scan') {
+      when { expression { env.VERIFY_ENV == 'dev' } }
       steps {
         script {
           // ZAP writes its reports to /zap/wrk: the folder zap of the workspace is mounted there.
@@ -109,5 +161,12 @@ pipeline {
         }
       }
     }
+  }
+
+  post {
+    // ZAP warnings (UNSTABLE) are visible in the report, not a failure of the version.
+    success { script { reportDevVerify('success'); openReleasePullRequest() } }
+    unstable { script { reportDevVerify('success'); openReleasePullRequest() } }
+    failure { script { reportDevVerify('failure') } }
   }
 }

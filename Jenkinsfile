@@ -174,7 +174,9 @@ pipeline {
       steps {
         withCredentials([string(credentialsId: 'sonar-token', variable: 'SONAR_TOKEN')]) {
           // -e NAME passes the value from the environment of this step: the token is not in the command
-          runTool(env.SONAR_IMAGE, 'sonar-scanner -Dsonar.branch.name="$BUILD_BRANCH"',
+          // No analysis cache of SonarQube Cloud: loading it hung the scanner without a timeout
+          // (the server answers, the download of the cache does not), and for 25 files it saves nothing.
+          runTool(env.SONAR_IMAGE, 'sonar-scanner -Dsonar.branch.name="$BUILD_BRANCH" -Dsonar.analysisCache.enabled=false',
                   '-e SONAR_TOKEN -e SONAR_USER_HOME -e BUILD_BRANCH')
         }
       }

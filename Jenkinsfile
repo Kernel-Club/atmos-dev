@@ -8,10 +8,14 @@
 // of the Jenkins container (--volumes-from). HOME is a folder in the workspace, so caches are kept.
 // The subpath is the workspace relative to jenkins_home: a branch of a multibranch job has a folder like
 // workspace/CICDelivery_PR-12, not the job name (CICDelivery/PR-12).
+// Caches of the scanners (Trivy database, SonarQube analyzers: about 2.5 GB) are the same for every branch,
+// so they are one folder of jenkins_home (caches/), mounted at /cache, not a copy in each workspace.
+// One executor: two builds never write to it at the same time.
 def runTool(String image, String command, String envArgs = '') {
   sh """
     docker run --rm -u 1000:1000 \\
       --mount type=volume,src=jenkins_home,dst="\$WORKSPACE",volume-subpath="\${WORKSPACE#/var/jenkins_home/}" \\
+      --mount type=volume,src=jenkins_home,dst=/cache,volume-subpath=caches \\
       -w "\$WORKSPACE" -e HOME="\$WORKSPACE/.tool-home" ${envArgs} \\
       --entrypoint sh ${image} -c '${command}'
   """
@@ -51,6 +55,8 @@ pipeline {
         checkout scm
         sh 'git log --oneline -1'
         sh 'mkdir -p .tool-home'   // HOME of the tool containers (runTool)
+        // Shared caches of the scanners (runTool mounts caches/ at /cache); Docker needs the subpath to exist.
+        sh 'mkdir -p "$JENKINS_HOME/caches/trivy" "$JENKINS_HOME/caches/sonar"'
         script {
           // Image version: MAJOR.MINOR from the VERSION file, PATCH = number of commits,
           // then the short commit. Counted by Git, so it keeps growing after a rebuild of Jenkins.
@@ -113,7 +119,7 @@ pipeline {
       environment {
         // Vulnerability database (about 140 MB), kept between builds. Its first download or an update
         // can take longer than the default timeout of Trivy (5 minutes) on a slow link: --timeout 15m.
-        TRIVY_CACHE_DIR = "${env.WORKSPACE}/.trivy-cache"
+        TRIVY_CACHE_DIR = '/cache/trivy'   // shared by all branches (runTool)
       }
       steps {
         runTool(env.TRIVY_IMAGE,
@@ -138,15 +144,15 @@ pipeline {
     // date, are in .trivyignore.yaml of each repository.
     stage('Configuration') {
       environment {
-        TRIVY_CACHE_DIR = "${env.WORKSPACE}/.trivy-cache"
+        TRIVY_CACHE_DIR = '/cache/trivy'   // shared by all branches (runTool)
       }
       steps {
         // The cached checks are removed, so Trivy loads exactly TRIVY_CHECKS (a few MB).
-        sh 'rm -rf .atmos-k8s .trivy-cache/policy && git clone --depth 1 --quiet https://github.com/Kernel-Club/atmos-k8s.git .atmos-k8s'
+        sh 'rm -rf .atmos-k8s "$JENKINS_HOME/caches/trivy/policy" && git clone --depth 1 --quiet https://github.com/Kernel-Club/atmos-k8s.git .atmos-k8s'
         runTool(env.TRIVY_IMAGE,
           'trivy config --timeout 15m --checks-bundle-repository "$TRIVY_CHECKS" --ignorefile .trivyignore.yaml --format sarif --output trivy-config-dockerfiles.sarif ' +
           '--file-patterns "dockerfile:.*\\.Dockerfile$" ' +
-          '--skip-dirs .atmos-k8s,backend,frontend,.sonar,.scannerwork,.tool-home,.trivy-cache . && ' +
+          '--skip-dirs .atmos-k8s,backend,frontend,.scannerwork,.tool-home . && ' +
           'trivy config --timeout 15m --checks-bundle-repository "$TRIVY_CHECKS" --ignorefile .atmos-k8s/.trivyignore.yaml --format sarif --output trivy-config-chart.sarif .atmos-k8s/charts/atmos',
           '-e TRIVY_CACHE_DIR -e TRIVY_CHECKS')
       }
@@ -163,7 +169,7 @@ pipeline {
     // stops the build. Each branch is a separate branch in SonarQube Cloud.
     stage('Code analysis') {
       environment {
-        SONAR_USER_HOME = "${env.WORKSPACE}/.sonar"   // cache of the analyzers, kept between builds
+        SONAR_USER_HOME = '/cache/sonar'   // analyzers, shared by all branches (runTool)
       }
       steps {
         withCredentials([string(credentialsId: 'sonar-token', variable: 'SONAR_TOKEN')]) {
@@ -188,7 +194,7 @@ pipeline {
     // stop the build. Trivy gets each image as a file: its container has no access to the Docker socket.
     stage('Scan images') {
       environment {
-        TRIVY_CACHE_DIR = "${env.WORKSPACE}/.trivy-cache"
+        TRIVY_CACHE_DIR = '/cache/trivy'   // shared by all branches (runTool)
       }
       steps {
         sh '''

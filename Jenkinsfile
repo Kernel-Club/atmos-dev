@@ -1,6 +1,8 @@
 // CI pipeline of Atmos for the on-premise platform (Jenkins on the jenkins server).
 // Job CICDelivery (multibranch, defined in atmos-jenkins): checks every pull request and packages every
 // change of develop into versioned images in Nexus. Security and quality checks run before the images are built.
+// A merge of the release pull request (develop → main) releases: the images of the merged develop commit,
+// already verified in dev (Dev-Verify), get a release tag in Nexus without a rebuild, and the commit a Git tag.
 
 // Tool images (scanners, Python, Node) run with the workspace of this job only: a subpath of the
 // volume jenkins_home is mounted at the same path. They never see the secrets of Jenkins
@@ -59,15 +61,29 @@ pipeline {
         // Shared caches of the scanners (runTool mounts tool-caches/ at /cache); Docker needs the subpath to exist.
         sh 'mkdir -p "$JENKINS_HOME/tool-caches/trivy" "$JENKINS_HOME/tool-caches/sonar"'
         script {
+          // The commit the images are built from: HEAD, or on main the merged develop commit (second parent
+          // of the merge commit), whose images were built and verified before the release.
+          def source = 'HEAD'
+          if (env.BUILD_BRANCH == 'main') {
+            source = sh(script: 'git rev-parse --verify --quiet "HEAD^2" || true', returnStdout: true).trim()
+            if (!source) {
+              error('main changes only by merging the release pull request (a merge commit): HEAD has no second parent')
+            }
+          }
           // Image version: MAJOR.MINOR from the VERSION file, PATCH = number of commits,
           // then the short commit. Counted by Git, so it keeps growing after a rebuild of Jenkins.
           // First line of the form MAJOR.MINOR; comment lines are skipped. No such line: the build fails.
-          def majorMinor = sh(script: "grep -m1 -E '^[0-9]+\\.[0-9]+\$' VERSION", returnStdout: true).trim()
-          def commits = sh(script: 'git rev-list --count HEAD', returnStdout: true).trim()
-          def commit = sh(script: 'git rev-parse --short=7 HEAD', returnStdout: true).trim()
+          def majorMinor = sh(script: "git show '${source}:VERSION' | grep -m1 -E '^[0-9]+\\.[0-9]+\$'", returnStdout: true).trim()
+          def commits = sh(script: "git rev-list --count '${source}'", returnStdout: true).trim()
+          def commit = sh(script: "git rev-parse --short=7 '${source}'", returnStdout: true).trim()
           env.IMAGE_TAG = "${majorMinor}.${commits}-${commit}"
           currentBuild.displayName = "#${env.BUILD_NUMBER} ${env.IMAGE_TAG}"
-          if (env.BUILD_BRANCH != 'develop') {
+          if (env.BUILD_BRANCH == 'main') {
+            // Release tag: the version without the commit (the Git tag v<version> names the commit).
+            env.RELEASE_TAG = "${majorMinor}.${commits}"
+            env.RELEASE_COMMIT = sh(script: "git rev-parse '${source}'", returnStdout: true).trim()
+            currentBuild.displayName = "#${env.BUILD_NUMBER} release ${env.RELEASE_TAG} (${env.IMAGE_TAG})"
+          } else if (env.BUILD_BRANCH != 'develop') {
             // A pull request: all checks run, but no image is published (see the stage below).
             currentBuild.displayName += " (${env.BUILD_BRANCH}, not published)"
           }
@@ -78,6 +94,8 @@ pipeline {
     // Secrets: every commit of the history is checked for leaked keys, tokens and passwords.
     // --redact keeps the values out of the log and the report; any finding stops the build.
     stage('Secrets') {
+      // Not on main: the release reuses the images checked and built from develop.
+      when { expression { env.BUILD_BRANCH != 'main' } }
       steps {
         runTool(env.GITLEAKS_IMAGE, 'gitleaks git . --redact --no-banner --report-format sarif --report-path gitleaks.sarif')
       }
@@ -93,6 +111,7 @@ pipeline {
     // Lint and tests run in temporary containers (runTool): nothing is installed on the server.
     // A failed command stops the build.
     stage('Backend: lint and tests') {
+      when { expression { env.BUILD_BRANCH != 'main' } }
       steps {
         runTool(env.PYTHON_IMAGE, 'cd backend && python -m venv .venv && .venv/bin/pip install --quiet --no-cache-dir -r requirements.txt')
         runTool(env.PYTHON_IMAGE, 'cd backend && .venv/bin/ruff check .')
@@ -107,6 +126,7 @@ pipeline {
     }
 
     stage('Frontend: lint') {
+      when { expression { env.BUILD_BRANCH != 'main' } }
       steps {
         runTool(env.NODE_IMAGE, 'cd frontend && npm ci --no-audit --no-fund')
         runTool(env.NODE_IMAGE, 'cd frontend && npm run lint')
@@ -117,6 +137,7 @@ pipeline {
     // backend/.venv, because requirements.txt has no versions; npm: package-lock.json. Critical or high
     // findings that have a fix stop the build; both reports are written before it stops.
     stage('Dependencies') {
+      when { expression { env.BUILD_BRANCH != 'main' } }
       environment {
         // Vulnerability database (about 140 MB), kept between builds. Its first download or an update
         // can take longer than the default timeout of Trivy (5 minutes) on a slow link: --timeout 15m.
@@ -144,6 +165,7 @@ pipeline {
     // build page; they do not stop the build. Accepted findings, each with a reason and a review
     // date, are in .trivyignore.yaml of each repository.
     stage('Configuration') {
+      when { expression { env.BUILD_BRANCH != 'main' } }
       environment {
         TRIVY_CACHE_DIR = '/cache/trivy'   // shared by all branches (runTool)
       }
@@ -169,6 +191,7 @@ pipeline {
     // (settings in sonar-project.properties). The scanner waits for the quality gate; a failed gate
     // stops the build. Each branch is a separate branch in SonarQube Cloud.
     stage('Code analysis') {
+      when { expression { env.BUILD_BRANCH != 'main' } }
       environment {
         SONAR_USER_HOME = '/cache/sonar'   // analyzers, shared by all branches (runTool)
       }
@@ -183,6 +206,7 @@ pipeline {
 
     // Images are built by the Docker Engine of the server (through its socket).
     stage('Build images') {
+      when { expression { env.BUILD_BRANCH != 'main' } }
       steps {
         // --pull: the newest base image of the tag, with its security fixes, not an old copy from the cache.
         sh 'docker build --pull -f backend.Dockerfile --build-arg APP_VERSION="$IMAGE_TAG" -t "$REGISTRY/atmos-backend:$IMAGE_TAG" .'
@@ -194,6 +218,7 @@ pipeline {
     // installed libraries), before anything reaches Nexus. Critical or high findings with a fix
     // stop the build. Trivy gets each image as a file: its container has no access to the Docker socket.
     stage('Scan images') {
+      when { expression { env.BUILD_BRANCH != 'main' } }
       environment {
         TRIVY_CACHE_DIR = '/cache/trivy'   // shared by all branches (runTool)
       }
@@ -243,6 +268,55 @@ pipeline {
               done
             '''
           }
+        }
+      }
+    }
+
+    // Release (main only, after a merge of the release pull request): the images of the merged develop commit,
+    // verified in dev, get the release tag <MAJOR.MINOR.PATCH> in Nexus. No rebuild: the manifest of the image
+    // is copied under the new tag, so the release is the same image (same digest) that passed Dev-Verify.
+    // Frontend first, backend last, like the publishing: Flux of prod follows the backend tag.
+    // A tag already in Nexus (the same release built again) is kept: Nexus never overwrites a tag.
+    stage('Release') {
+      when { expression { env.BUILD_BRANCH == 'main' } }
+      steps {
+        withCredentials([usernamePassword(credentialsId: 'nexus-push', usernameVariable: 'NEXUS_USER', passwordVariable: 'NEXUS_PASSWORD')]) {
+          sh '''
+            set -eu
+            ca="/etc/docker/certs.d/$REGISTRY/ca.crt"
+            accept="application/vnd.oci.image.index.v1+json,application/vnd.oci.image.manifest.v1+json"
+            accept="$accept,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.docker.distribution.manifest.v2+json"
+            for name in atmos-frontend atmos-backend; do
+              url="https://$REGISTRY/v2/$name/manifests"
+              if curl -fsS -I -o /dev/null --cacert "$ca" -u "$NEXUS_USER:$NEXUS_PASSWORD" -H "Accept: $accept" "$url/$RELEASE_TAG" 2> /dev/null; then
+                echo "$name:$RELEASE_TAG is already in Nexus: kept"
+                continue
+              fi
+              curl -fsS --cacert "$ca" -u "$NEXUS_USER:$NEXUS_PASSWORD" -H "Accept: $accept" \\
+                -D manifest.headers -o manifest.json "$url/$IMAGE_TAG"
+              type=$(grep -i '^content-type:' manifest.headers | cut -d' ' -f2 | tr -d '\\r')
+              curl -fsS --cacert "$ca" -u "$NEXUS_USER:$NEXUS_PASSWORD" -X PUT -H "Content-Type: $type" \\
+                --data-binary @manifest.json "$url/$RELEASE_TAG"
+              echo "$name:$RELEASE_TAG = $name:$IMAGE_TAG (sha256:$(sha256sum manifest.json | cut -d' ' -f1))"
+            done
+            rm -f manifest.json manifest.headers
+          '''
+        }
+        // Git tag v<release> on the released commit, created by the bot (only it may create tags v*: ruleset
+        // release-tags of atmos-dev). A tag that exists already is kept.
+        withCredentials([usernamePassword(credentialsId: 'github-bot', usernameVariable: 'GH_USER', passwordVariable: 'GH_TOKEN')]) {
+          sh '''
+            set -eu
+            api="https://api.github.com/repos/Kernel-Club/atmos-dev/git"
+            if curl -fsS -o /dev/null -H "Authorization: Bearer $GH_TOKEN" "$api/ref/tags/v$RELEASE_TAG" 2> /dev/null; then
+              echo "Git tag v$RELEASE_TAG exists already: kept"
+            else
+              printf '{"ref":"refs/tags/v%s","sha":"%s"}' "$RELEASE_TAG" "$RELEASE_COMMIT" > .tag-body.json
+              curl -sS --fail-with-body -o /dev/null -X POST -H "Authorization: Bearer $GH_TOKEN" \\
+                -H "Accept: application/vnd.github+json" --data @.tag-body.json "$api/refs"
+              echo "Git tag v$RELEASE_TAG created on $RELEASE_COMMIT"
+            fi
+          '''
         }
       }
     }

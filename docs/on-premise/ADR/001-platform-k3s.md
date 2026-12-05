@@ -35,7 +35,7 @@ CI and the registry run on two VMs outside the cluster. The cluster depends only
 - **minikube / kind:** one-node tools for a developer machine. They do not give a multi-node cluster across VMs and are not meant to run as a platform.
 - **kubeadm:** full upstream Kubernetes, but the control plane alone needs more RAM, and setup and upgrades take much more work.
 - **MicroK8s:** comparable, but tied to snap packages; k3s is a single binary and simpler to install with Ansible.
-- **One big VM:** less overhead, but no real node separation and no practice with a multi-node cluster.
+- **One big VM:** less overhead, but no separation between control plane and workloads.
 - **One `tools` VM for Jenkins, Nexus and Traefik (previous design):** one VM less, but a build peak could stop Nexus (OOM), and a rebuild of Jenkins also removed the registry the cluster depends on.
 - **Jenkins and Nexus on one VM, Traefik alone:** the registry would depend on CI, and a whole VM would run a 0.1 GB process.
 - **Vagrant and Ansible in WSL2 on the host (previous design):** no second machine, but WSL2 needs Hyper-V, so VirtualBox runs slower on top of it; Vagrant in WSL2 needs extra settings, and WSL2 takes 1 GB of RAM. The code is on the Mac anyway.
@@ -49,18 +49,18 @@ CI and the registry run on two VMs outside the cluster. The cluster depends only
 - **Certified Kubernetes:** standard APIs, so the skills and manifests are the same as for any other cluster.
 - **Batteries included:** ingress (Traefik), load balancer (ServiceLB), storage (local-path) and NetworkPolicy enforcement come with k3s.
 - **Survives reboots:** k3s runs as a systemd service and the cluster comes back after the VMs start.
-- **Rebuild from Git:** the whole platform, from the empty VM to the running cluster, is described in `atmos-ansible`. The workloads that run inside the cluster are described separately in `atmos-k8s` and installed by Flux. Jenkins and its job are configured from `atmos-jenkins` with secrets from Ansible Vault. The Flux bootstrap and the Kubernetes Secrets are created by hand after a rebuild.
+- **Rebuild from Git:** the whole platform, from the empty VM to the running cluster, is described in `atmos-ansible`. The workloads that run inside the cluster are described separately in `atmos-k8s` and installed by Flux. Jenkins and its jobs are configured from `atmos-jenkins` with secrets from Ansible Vault. The Flux bootstrap and the Kubernetes Secrets are created by hand after a rebuild.
 
 ## Consequences
 
 - **Positive:** a real multi-node cluster on one PC with no cloud cost.
 - **Positive:** the platform can be fully stopped, started again and rebuilt with a few commands.
 - **Positive:** without WSL2 and Hyper-V, VirtualBox runs natively.
-- **Trade-off:** one physical host. If the PC fails, everything is down. Acceptable for a learning project.
+- **Trade-off:** one physical host. If the PC fails, everything is down; recovery is a rebuild from Git.
 - **Trade-off:** one control plane node. If `k8s-cp` is down, running pods continue, but nothing can be changed or rescheduled.
 - **Trade-off:** local-path storage keeps MongoDB data on the disk of one node. The pod cannot move to another node, and the data is lost if the disk is lost.
 - **Trade-off:** Vagrant must run where VirtualBox is. The host PC keeps a clone of `atmos-ansible` (only `git pull`) and an OpenSSH server. If the Mac cannot reach the PC, the servers keep running but cannot be started, stopped or rebuilt from the Mac.
 - **Trade-off:** four VMs have more overhead than three (about 0.15 GB of RAM per VM in VirtualBox).
 - **Trade-off:** the host RAM does not fully fit all four servers: about 1 GB is served from the Windows page file, so peaks are slower.
-- **Trade-off:** Memory Integrity (Core isolation) is turned off on the host PC, because it runs the Windows hypervisor: weaker kernel protection, accepted for a home lab server.
+- **Trade-off:** Memory Integrity (Core isolation) is turned off on the host PC, because it runs the Windows hypervisor: weaker kernel protection on a host that runs only the platform.
 - **Trade-off:** Ansible changes `/etc/hosts` on the Mac, which needs administrator rights (`--ask-become-pass`).

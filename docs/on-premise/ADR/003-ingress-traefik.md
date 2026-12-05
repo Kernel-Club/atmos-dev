@@ -4,7 +4,7 @@
 
 Atmos on-premise needs two entry points:
 
-- **cluster ingress:** `atmos.lan` (`/` to the frontend, `/api` to the backend) and `grafana.atmos.lan`;
+- **cluster ingress:** `atmos.lan` (prod) and `dev.atmos.lan` (dev), `/` to the frontend, `/api` to the backend;
 - **reverse proxy on `nexus-traefik`:** HTTPS for `jenkins.atmos.lan` (Jenkins on the `jenkins` VM), `nexus.atmos.lan` and the registry `nexus.atmos.lan:5000`, so Jenkins and Nexus are not exposed directly.
 
 Both must use little RAM and be installed automatically.
@@ -21,7 +21,7 @@ The application uses standard Kubernetes `Ingress` objects with `ingressClassNam
 ## Alternatives
 
 - **NGINX Ingress Controller in the cluster:** well known, but Traefik in k3s would have to be disabled and NGINX installed and upgraded separately, with its own RAM use.
-- **Nginx on `nexus-traefik`:** works well as a reverse proxy, but it would be a second proxy technology to learn and configure.
+- **Nginx on `nexus-traefik`:** a good reverse proxy, but a second proxy technology to configure and maintain.
 - **HTTPS directly in Jenkins and Nexus:** no proxy, but both need Java keystores, and each tool is configured differently.
 
 ## Why
@@ -39,6 +39,6 @@ The application uses standard Kubernetes `Ingress` objects with `ingressClassNam
 - **Positive:** Jenkins, Nexus and the registry are reached only through HTTPS.
 - **Trade-off:** the Traefik version in the cluster follows the k3s version. Upgrading Traefik means upgrading k3s.
 - **Trade-off:** the self-signed CA must be trusted on the Mac, in Docker on `jenkins`, on the cluster nodes and in Flux.
-- **Trade-off:** the application and Grafana are served over plain HTTP inside the home network.
+- **Trade-off:** the application is served over plain HTTP inside the home network.
 - **Trade-off:** Traefik reaches Jenkins over plain HTTP between two VMs (.53 → .54:8080). `ufw` on `jenkins` accepts port 8080 only from `nexus-traefik`.
 - **Trade-off:** Traefik on `nexus-traefik` shares the host network. Its ports must not collide with other services on that VM.

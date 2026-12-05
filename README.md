@@ -10,7 +10,7 @@ The same code and Dockerfiles run on every platform:
 |---|---|---|
 | Local | Docker Compose (this README) | — |
 | Cloud | AWS EKS, GitHub Actions, Docker Hub | [docs/cloud](docs/cloud/architecture.md) |
-| On-premise | k3s on VirtualBox VMs, Jenkins, Nexus, Flux | [docs/on-premise](docs/on-premise/architecture.md) |
+| On-premise | k3s on VirtualBox VMs, Jenkins, Nexus, Flux; dev and prod | [docs/on-premise](docs/on-premise/architecture.md) |
 
 ## Architecture
 
@@ -179,14 +179,17 @@ Images: `<DOCKERHUB_NAMESPACE>/<PROJECT_NAME>-backend` and `-frontend`. The k8s 
 
 > `PROJECT_NAME` keeps the legacy value `project-atmos` on purpose: it also names the Docker Hub images and the AWS resources. The dispatch therefore goes to the legacy name `project-atmos-k8s`, which GitHub redirects to `DEPRECATED-atmos-k8s`. If the deploy pipeline does not start, run it by hand in `DEPRECATED-atmos-k8s` (Actions → Run workflow, input `image_tag`).
 
-### On-premise: Jenkins
+### On-premise: Jenkins and Flux
 
-Jenkins polls `develop` of this repository and runs its `Jenkinsfile`: lint, tests, images in Nexus. The images are tagged `<MAJOR.MINOR>.<commit count>-<short commit>`, for example `1.0.83-8173742`; MAJOR.MINOR is set in the `VERSION` file. The other on-premise files are the documentation in `docs/on-premise/`. The platform lives in three repositories:
+Two environments in one k3s cluster: **dev** (`dev.atmos.lan`) and **prod** (`atmos.lan`).
+
+- **`develop` → dev:** Jenkins (`Jenkinsfile`) checks the code, builds and scans the images and pushes them to Nexus as `<MAJOR.MINOR>.<commits>-<short commit>` (MAJOR.MINOR from `VERSION`). Flux deploys them to dev; `Jenkinsfile.verify` checks dev and opens the release pull request `develop → main`.
+- **`main` → prod:** merging the approved release pull request tags the verified images `<MAJOR.MINOR>.<commits>` without a rebuild; Flux deploys them to prod.
 
 | Repository | Responsibility |
 |---|---|
-| `atmos-ansible` | Creates and configures the four servers (`nexus-traefik`, `jenkins`, `k8s-cp`, `k8s-w1`): VMs, base system, Docker, Nexus, Traefik, Jenkins, k3s |
-| `atmos-jenkins` | Jenkins platform: image, plugins and configuration as code |
-| `atmos-k8s` | Everything inside the cluster: Helm chart, Flux GitOps, monitoring |
+| `atmos-ansible` | Servers (`nexus-traefik`, `jenkins`, `k8s-cp`, `k8s-w1`), k3s, monitoring on the admin machine |
+| `atmos-jenkins` | Jenkins: image, plugins, configuration as code, jobs; full release path |
+| `atmos-k8s` | Helm chart and Flux: everything inside the cluster |
 
-Flux deploys the new images from Nexus to the cluster. See [docs/on-premise](docs/on-premise/architecture.md).
+Architecture and decisions: [docs/on-premise](docs/on-premise/architecture.md).

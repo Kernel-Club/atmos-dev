@@ -1,67 +1,35 @@
 # Branching Model — Atmos On-Premise
 
-## 1. Overview
+## Application (`atmos-dev`)
 
-The application repository `atmos-dev` is shared by the cloud and the on-premise versions. It uses one branching model for both platforms.
-
-The `main` branch contains stable code. The `develop` branch integrates changes before they are promoted to `main`.
-
-## 2. Branch Structure
-
-### Application repository (`atmos-dev`)
-
-| Branch | Purpose | Source | Target |
+| Branch | Purpose | Deployed to | Merged into |
 |---|---|---|---|
-| `main` | Stable code | `develop` | — |
-| `develop` | Integration and testing | `main` (initial setup) | `main` |
-| `feature/*` | New features and functionality | `develop` | `develop` |
-| `fix/*` | Bug fixes | `develop` | `develop` |
-| `release/*` | Optional release stabilization | `develop` | `main` |
+| `develop` | Integration; default branch | dev, every change | `main` (release pull request) |
+| `main` | Released code | prod, every release | — |
+| `feature/*`, `fix/*` | One change each, from `develop` | — | `develop` |
 
-The on-premise platform has one environment. Jenkins builds only `develop`, and Flux deploys these builds. `main` is not built on-premise.
+1. Create `feature/<name>` or `fix/<name>` from `develop`. Jenkins lists the branch; a build runs only by hand (Build Now).
+2. Open a pull request to `develop`. Jenkins checks the merge result and sets `pr-merge`; merge when it is green.
+3. Jenkins publishes the images, Flux deploys dev, `Dev-Verify` checks it and opens (or updates) the release pull request `develop → main`.
+4. Approving and merging the release pull request releases to prod ([ADR-004](ADR/004-release-flow.md)).
 
-### On-premise platform repositories
+Rules:
+- Commit messages describe the purpose of the change.
+- `main` is never merged back into `develop`: after a release it differs only by the empty merge commit.
+- History is never rewritten and tags are never moved; a fix is a new commit or a `git revert`.
 
-`atmos-ansible`, `atmos-jenkins` and `atmos-k8s` use a shorter model:
+**Protection (GitHub rulesets):**
 
-| Branch | Purpose | Source | Target |
-|---|---|---|---|
-| `main` | Current platform configuration | — | — |
-| `feature/*` | New configuration or changes | `main` | `main` |
-| `fix/*` | Configuration fixes | `main` | `main` |
+| Target | Rules |
+|---|---|
+| `main` | pull request only, one approval, merge commit only; required statuses `pr-merge`, `atmos/dev-verify`; no deletion, no force push; no bypass |
+| tags `v*` | created only by `atmos-bot13` (release); no update, deletion or force push |
 
-There is no `develop` branch: there is one on-premise environment, and the state of `main` is the state of the platform.
+## Platform (`atmos-ansible`, `atmos-jenkins`, `atmos-k8s`)
 
-Flux commits image tag updates directly to `main` of `atmos-k8s`. These commits do not go through Pull Requests.
+| Branch | Purpose |
+|---|---|
+| `main` | Current state of the platform |
+| `feature/*`, `fix/*` | One change each, merged into `main` by a pull request |
 
-## 3. Development Workflow
-
-### Feature Development
-
-1. Create a feature branch from `develop` (application) or `main` (platform repositories).
-2. Implement the change and commit using Conventional Commits.
-3. Open a Pull Request to the source branch.
-4. Merge the Pull Request. In the application repository, Jenkins then runs lint and tests on `develop`.
-
-Example:
-
-`feature/weather-cache`
-
-### Bug Fixes
-
-1. Create a fix branch from `develop` (application) or `main` (platform repositories).
-2. Implement and test the fix.
-3. Open a Pull Request to the source branch.
-4. Merge the Pull Request.
-
-Example:
-
-`fix/weather-api-timeout`
-
-## 4. Branch Synchronization
-
-When fixes are merged into `main` of the application repository, synchronize `main` back into `develop` through a Pull Request.
-
-## 5. Branch Protection
-
-Branch protection is not enforced in GitHub for the platform repositories. The branching policy is followed by the team's development process, not guaranteed by GitHub.
+`main` of each repository is protected: pull request only, no deletion, no force push. In `atmos-k8s`, Flux commits the image tags (`Deploy <tag>`) directly to `main` as `atmos-bot13`, the only bypass. `atmos-jenkins` is deployed by a release tag (`v0.x.y`) set in `atmos-ansible`.

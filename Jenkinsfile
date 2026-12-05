@@ -230,8 +230,10 @@ pipeline {
           docker.withRegistry("https://${env.REGISTRY}", 'nexus-push') {
             // A published tag is never overwritten (Nexus: redeploy not allowed). The same commit built
             // again (manual build, rebuild of Jenkins) already has its images, so they are not pushed again.
+            // Frontend first, backend last: Flux follows the backend tag for both images (one commit, one deploy),
+            // so when the backend tag appears, the frontend image of the same tag is already in Nexus.
             sh '''
-              for name in atmos-backend atmos-frontend; do
+              for name in atmos-frontend atmos-backend; do
                 image="$REGISTRY/$name:$IMAGE_TAG"
                 if docker manifest inspect "$image" > /dev/null 2>&1; then
                   echo "$image is already in Nexus: not pushed again"

@@ -9,13 +9,14 @@
 // The subpath is the workspace relative to jenkins_home: a branch of a multibranch job has a folder like
 // workspace/CICDelivery_PR-12, not the job name (CICDelivery/PR-12).
 // Caches of the scanners (Trivy database, SonarQube analyzers: about 2.5 GB) are the same for every branch,
-// so they are one folder of jenkins_home (caches/), mounted at /cache, not a copy in each workspace.
+// so they are one folder of jenkins_home, tool-caches/, mounted at /cache, not a copy in each workspace
+// (not caches/: that folder belongs to Jenkins itself, for example its Git cache of the multibranch job).
 // One executor: two builds never write to it at the same time.
 def runTool(String image, String command, String envArgs = '') {
   sh """
     docker run --rm -u 1000:1000 \\
       --mount type=volume,src=jenkins_home,dst="\$WORKSPACE",volume-subpath="\${WORKSPACE#/var/jenkins_home/}" \\
-      --mount type=volume,src=jenkins_home,dst=/cache,volume-subpath=caches \\
+      --mount type=volume,src=jenkins_home,dst=/cache,volume-subpath=tool-caches \\
       -w "\$WORKSPACE" -e HOME="\$WORKSPACE/.tool-home" ${envArgs} \\
       --entrypoint sh ${image} -c '${command}'
   """
@@ -55,8 +56,8 @@ pipeline {
         checkout scm
         sh 'git log --oneline -1'
         sh 'mkdir -p .tool-home'   // HOME of the tool containers (runTool)
-        // Shared caches of the scanners (runTool mounts caches/ at /cache); Docker needs the subpath to exist.
-        sh 'mkdir -p "$JENKINS_HOME/caches/trivy" "$JENKINS_HOME/caches/sonar"'
+        // Shared caches of the scanners (runTool mounts tool-caches/ at /cache); Docker needs the subpath to exist.
+        sh 'mkdir -p "$JENKINS_HOME/tool-caches/trivy" "$JENKINS_HOME/tool-caches/sonar"'
         script {
           // Image version: MAJOR.MINOR from the VERSION file, PATCH = number of commits,
           // then the short commit. Counted by Git, so it keeps growing after a rebuild of Jenkins.
@@ -148,7 +149,7 @@ pipeline {
       }
       steps {
         // The cached checks are removed, so Trivy loads exactly TRIVY_CHECKS (a few MB).
-        sh 'rm -rf .atmos-k8s "$JENKINS_HOME/caches/trivy/policy" && git clone --depth 1 --quiet https://github.com/Kernel-Club/atmos-k8s.git .atmos-k8s'
+        sh 'rm -rf .atmos-k8s "$JENKINS_HOME/tool-caches/trivy/policy" && git clone --depth 1 --quiet https://github.com/Kernel-Club/atmos-k8s.git .atmos-k8s'
         runTool(env.TRIVY_IMAGE,
           'trivy config --timeout 15m --checks-bundle-repository "$TRIVY_CHECKS" --ignorefile .trivyignore.yaml --format sarif --output trivy-config-dockerfiles.sarif ' +
           '--file-patterns "dockerfile:.*\\.Dockerfile$" ' +

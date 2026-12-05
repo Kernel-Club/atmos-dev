@@ -1,44 +1,57 @@
 # Atmos On-Premise — Risks
 
-Application risks (OpenWeather, MongoDB, Redis unavailable) are the same as in the cloud version: see [cloud risks](../cloud/risks.md). This file lists the risks of the on-premise platform. The risks are reviewed again after the implementation.
+Application risks (OpenWeather, MongoDB, Redis unavailable) are the same as in the cloud version: see [cloud risks](../cloud/risks.md).
+
+## Platform
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| Host PC failure or reinstall | The whole platform is unavailable | All configuration is in Git; the servers are recreated with `vagrant up` and `site.yml` |
-| Host restarts without warning (Windows update, power loss) | Servers stop unsafely; the cluster or data can break | Windows active hours and update pause; stop the servers with `vagrant halt` before updates; `clean` snapshots for a rebuild |
-| Not enough RAM on the host | Servers swap, pods are killed (OOM), Windows becomes slow | About 11 GB available for 11.5 GB of servers, the rest from the Windows page file (SSD); memory limits on every pod and container; 1 GB swap file on `nexus-traefik` and `jenkins`; no log storage; Prometheus retention 3 days |
-| `nexus-traefik` down | No registry and no HTTPS access to Jenkins and Nexus; running pods continue, but no pod can start with a new image | Starts first; memory limits on Nexus and Traefik; server health visible in Grafana; rebuild from the `clean` snapshot and Ansible |
-| `k8s-cp` down (single control plane) | Running pods continue, but deploys and rescheduling stop | Start order `nexus-traefik`, `jenkins`, `k8s-cp`, `k8s-w1`; rebuild from the `clean` snapshot and Ansible |
-| Drive D: of the host PC full (VM disks are dynamic, about 110 GB free) | Servers stop writing; data can be damaged | Nexus weekly tasks remove unused data, old tags removed by hand; Jenkins removes images after a build; free disk of each server in Grafana; free space on D: checked with `fsutil volume diskfree D:` |
-| Disk with MongoDB data lost (local-path) | Weather history is lost | Manual `mongodump` before risky changes; data is not critical |
-| A VM hangs at boot (vCPU stall in VirtualBox without the Windows hypervisor) | `vagrant up` times out; the server and everything that depends on it is unavailable | Seen on first boots of `k8s-w1`; `nexus-traefik` also hung after an interrupted `vagrant up` that left a Vagrant lock (fixed by `vagrant reload`). `vagrant halt -f` and `vagrant up` fix it; documented in `README.md` of `atmos-ansible`; settings of VirtualBox are changed if it keeps repeating |
-| VM creation fails (Vagrant on Windows, box download fails) | Servers cannot be created or rebuilt | Pinned VirtualBox, Vagrant and box versions; `vagrant up` skips existing servers and can be run again; `clean` snapshots |
-| The Mac cannot reach the host PC over SSH | Servers keep running, but cannot be started, stopped or rebuilt from the Mac | DHCP reservation for the host PC; the OpenSSH server starts with Windows; fallback: run the `vagrant` commands on the PC itself |
-| IP conflict or a new address of the Mac or the host PC | Servers are unreachable, `*.atmos.lan` names stop working; SSH and `kubectl` are blocked by `ufw` | Fixed server addresses (.51–.54) outside the router DHCP pool (.100–.249); DHCP reservations for the Mac and the host PC |
-| Build on `jenkins` uses more RAM than planned (0.1 GB free) | The kernel stops Jenkins or a tool (OOM); Nexus and the application are not affected | Measured on 2026-11-28 with all scanners (SonarScanner and ZAP on Java, Chromium of Playwright): memory peak 99 %, the 1 GB swap fully used, no OOM kill. One Jenkins executor, so the tools never run at the same time; memory limit on Jenkins; peak checked in Grafana. `k8s-w1` has no 0.5 GB to spare, so the next step is a memory limit on each tool container: a tool that needs too much fails alone instead of pushing the server into swap |
-| Docker bypasses `ufw` | Ports published by Docker are open to the whole home network | Traefik and Jenkins in the host network; Nexus published only on `127.0.0.1`; ports checked from another device in the home network |
-| Disk full: Nexus blob store on `nexus-traefik`, images and build cache on `jenkins` | Images cannot be pushed, builds fail | Nexus weekly tasks (delete unused manifests and images, compact the blob store), old tags removed by hand (Nexus Community has no "keep the last N versions" cleanup); Jenkins removes local images and the build cache after a build; free disk visible in Grafana |
-| Nexus Community cannot send its required daily telemetry | After 30 days without telemetry Nexus becomes read-only: images cannot be pushed | Outgoing internet access allowed on `nexus-traefik`; telemetry status visible in the Nexus web interface |
-| Private CA key lost or leaked | Lost: a new CA must be trusted on every client again. Leaked: anyone can issue a trusted certificate for `*.atmos.lan` | The key stays only on the Mac (`~/.atmos/pki`, readable only by the user), never in Git; backup outside the Mac |
-| Self-signed CA not trusted somewhere | Docker push, image pull or Flux scan fails; browser warnings | Ansible distributes the CA to Docker on `jenkins`, the cluster nodes and the Mac; Flux gets it as a Secret; name in the SAN field |
-| Certificate expires | Registry and tools stop working over HTTPS | CA valid for 10 years; server certificate valid for at most 825 days (browser limit); expiry date written in `README.md` of `atmos-ansible`; certificate recreated by Ansible |
-| Jenkins compromised or its credentials leaked | Jenkins has the Docker socket, so it controls the `jenkins` VM (not Nexus or Traefik); it can push an image that Flux deploys automatically | Jenkins reachable only through Traefik (`ufw`: port 8080 only from `nexus-traefik`); Nexus push user and read-only deploy key only; no kubeconfig and no access to `atmos-k8s`; a bad image is rolled back with Git |
-| History of `develop` rewritten (force push) | The commit count drops, new images get lower versions than older ones, Flux keeps the old image | `develop` changes only through Pull Requests; image versions are counted by Git, not by Jenkins, so a rebuild of `jenkins` does not affect them |
-| A rebuilt `k8s-w1` cannot join the cluster | The node is rejected (old node password in the cluster) | `kubectl delete node k8s-w1` before the join; the rebuild steps are in `architecture.md` |
-| Git token of the bot account (Flux) or the bootstrap token leaked | Attacker can change `atmos-k8s` and so the cluster | The token is fine-grained: `atmos-k8s` only, Contents read and write; the bot is a member with base permission Read and write access to `atmos-k8s` only; the token is only in Ansible Vault and in a cluster Secret; if leaked, revoke it in the settings of `atmos-bot13`, create a new one, update the vault and the Secret `flux-git-bot`. The bootstrap token is fine-grained, lives 7 days and is deleted right after the bootstrap |
-| Git token of the bot account expires | Flux cannot read or write `atmos-k8s`: no deploys, the source of Flux is not ready | Expiry date written next to the token in the vault; a new token before that date, then the vault and the Secret `flux-git-bot` |
-| Vault password or secrets committed by mistake | Platform credentials leak | `.gitignore` in every platform repository; vault password only in the macOS Keychain of the Mac, outside the repository; app secrets are created by hand |
-| Rollback undone by image automation | Flux deploys the broken image again after `git revert` | Suspend the image update automation before the revert |
-| No central log storage | Logs of restarted or deleted pods are lost | `kubectl logs --previous` for the last restart; metrics in Grafana |
-| Version drift after a rebuild | Platform behaves differently after a rebuild | Versions pinned in Ansible `group_vars/`; Helm chart versions pinned in `atmos-k8s` |
-| Repository `atmos-k8s` confused with the k3s installation | k3s settings are added to the wrong repository and are not applied | The rule is documented in `architecture.md` (section 7): k3s install and node settings in `roles/k3s/` of `atmos-ansible`; cluster workloads in `atmos-k8s` |
-| Wrong password of a Nexus metrics or pull user in the cluster | Nexus blocks the user after many failed logins (HTTP 429): no metrics or no image pulls, and the check of the Ansible role fails too | Change a password in Nexus first (Ansible, or the API as admin), then the Kubernetes Secret; generate passwords without a line break (`openssl rand -hex 24 \| tr -d '\n'`) |
-| Prometheus plugin of Jenkins has no maintainer ("up for adoption") | Security fixes may come late or stop | Its endpoint is reachable only from the cluster nodes through Traefik; the plugin is pinned and checked at every plugin update; if it is abandoned, read the metrics another way |
-| Community Grafana dashboards are older than our versions | Some panels stay empty and can hide a problem | Key panels checked after each update; known empty panels listed in the README of `atmos-k8s`; alerts do not depend on the dashboards |
-| Alerts do not reach Telegram (Alertmanager down, bot token revoked, no internet) | Problems are not noticed | Alertmanager runs in the cluster with a memory limit; `TargetDown` covers the exporters, not Alertmanager itself, so the Telegram chat is checked with a test alert after changes (README of `atmos-k8s`) |
-| A tool image is replaced by malware (supply chain, like the Trivy images in March 2026) | The tool runs inside builds and could read secrets or change images | Tool images pinned by digest (the Trivy digest compared on Docker Hub and GHCR); tool containers get only the workspace of the job, not the secrets of Jenkins (`/run/secrets`) or the rest of `jenkins_home` |
-| Python dependencies not pinned (`requirements.txt` without versions) | A new release can break a build or bring a vulnerability; two builds of one commit can differ | The installed packages and the built image are scanned in every build; a lock file is planned |
-| Accepted findings hide a new problem (`.trivyignore.yaml`, `e2e/zap-rules.conf`) | A real weakness is not reported | Every rule has a reason and is limited to a rule id (Trivy: also to files); Trivy rules expire on their review date, so the finding comes back |
-| Checks depend on outside services (SonarQube Cloud, OpenWeather, registries, the Trivy database) | A check fails without a problem in the code: a false alert | The Trivy database is cached between builds with a 15 minutes timeout; the log of the stage shows the reason; the build is started again by hand |
-| A test branch fails on purpose in `test-ci-branches` | `JenkinsBuildFailed` alerts in Telegram although `develop` is fine | The alert names the job; it is resolved by the next good build of that job |
-| Token of the webhook of `develop-cd-checks` leaked | Someone in the cluster network can start the checks (load, no changes) | The path is allowed only from the cluster nodes; token in Ansible Vault; rotation: new token in Vault, `site.yml --tags jenkins`, then the Secret `verify-webhook` |
+| Host PC fails or restarts without warning | Everything stops; an unsafe stop can damage the cluster | Configuration in Git, `clean` snapshots, rebuild with `vagrant up` and `site.yml`; servers stopped before Windows updates |
+| Not enough RAM on the host | Swap, OOM kills, slow Windows | Memory limits on every container and pod, ResourceQuota per namespace, swap on `nexus-traefik` and `jenkins`, no log storage |
+| `nexus-traefik` down | No new images, no HTTPS to Jenkins and Nexus; running pods continue | Starts first; memory limits; rebuild from snapshot and Ansible |
+| `k8s-cp` down (one control plane) | Running pods continue; no deploys, no rescheduling | Rebuild from snapshot and Ansible |
+| dev and prod share one cluster | A problem of the nodes affects both | ResourceQuota per namespace; separate Secrets and NetworkPolicy |
+| Disk of drive D: or of a server full | Pushes and builds fail, data can be damaged | Disk alerts; Nexus weekly cleanup tasks, old tags removed by hand; Jenkins removes images after a build |
+| MongoDB data lost (local-path, no backup) | Weather history lost | `mongodump` before risky changes; data is not critical |
+| A VM hangs at boot (VirtualBox vCPU stall) | Server unavailable | `vagrant halt -f` and `vagrant up` (README of `atmos-ansible`) |
+| Address of the Mac or the host PC changes | SSH, `kubectl` and metrics blocked by `ufw` | DHCP reservations; fixed server addresses outside the DHCP pool |
+| Nexus Community cannot send its daily telemetry | Read-only after 30 days: no pushes | Outgoing internet allowed on `nexus-traefik` |
+
+## CI/CD
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| Build peak on `jenkins` (all RAM and swap used) | Jenkins or a tool killed (OOM); Nexus and the application are not affected | One executor; memory limit on Jenkins; next step: a memory limit per tool container |
+| Shared scanner caches (`tool-caches/`) | Two builds at once could damage a cache | One executor; a damaged cache is deleted and downloaded again |
+| A tool image replaced by malware | Secrets or images changed during a build | Tool images pinned by digest; tool containers see only their workspace, never `/run/secrets` |
+| Outside services slow or down (SonarQube Cloud, GitHub, Trivy database, OpenWeather) | A check fails without a code problem | Trivy database cached; the log shows the reason; build started again |
+| SonarQube sensor cache stalls on a slow download | Analysis hangs | Turned off in the SonarQube Cloud project (*Sensor cache for project*): a setting outside Git, checked after a rebuild of the project |
+| Python dependencies without versions | Two builds of one commit can differ | Installed packages and images scanned in every build |
+| Accepted findings hide a new problem | A real weakness is not reported | Each rule has a reason; Trivy rules expire on a review date |
+| History of `develop` rewritten | Lower versions; Flux keeps the old image | `develop` changes only through pull requests |
+| Release approved by the same person who wrote the change | No second review | The approval follows a green `Dev-Verify`; the release is recorded (Git tag, `Deploy` commit) and rolled back with Git |
+
+## Access and secrets
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| Jenkins compromised | Root on `jenkins` (Docker socket); the push user can publish any tag, also a release tag that Flux deploys to prod | No kubeconfig; reachable only through Traefik; every deploy is a `Deploy` commit in `atmos-k8s` and is rolled back with Git |
+| Bot token for `atmos-dev` leaked (Jenkins: contents, statuses, pull requests) | Pushes to branches without protection, fake statuses, tags `v*` | Fine-grained, `atmos-dev` only; `main` needs a pull request and an approval; only in the vault and Jenkins; revoke in `atmos-bot13`, update the vault, `site.yml --tags jenkins` |
+| Bot token for `atmos-k8s` leaked (Flux) | Changes of the cluster through Git | Fine-grained, `atmos-k8s` only; only in the vault and the Secret `flux-git-bot`; revoke and replace |
+| A bot token expires | No statuses and releases (Jenkins) or no deploys (Flux) | Expiry date next to the token in the vault; renewed before it |
+| Webhook token leaked | Someone in the cluster network can start a check (no changes) | Path allowed only from the cluster nodes; one token per job; rotate in the vault, Jenkins and the Secret |
+| CA key lost or leaked | Lost: a new CA on every client. Leaked: trusted certificates for `*.atmos.lan` | Key only on the Mac, never in Git, backup outside the Mac |
+| Certificate of `*.atmos.lan` expires | HTTPS of Jenkins, Nexus, registry and Grafana fails | Expiry alert 30 days before; renewed with `site.yml --tags pki,traefik` |
+| Vault password or a secret committed | Credentials leak | Vault password only in the Keychain; `.gitignore`; Gitleaks in every build of `atmos-dev` |
+| Wrong password of a Nexus user in the cluster or the monitoring | Nexus locks the user (HTTP 429) | Change Nexus first, then the Secret or the vault; passwords generated without a line break |
+
+## Operations
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| Mac or Docker Desktop off | No monitoring and no alerts | Start the servers first, then Docker Desktop; stop Docker Desktop first |
+| Alerts do not reach Telegram | Problems unnoticed | Test alert after changes (README of `atmos-ansible`) |
+| Rollback undone by the image automation | The broken image comes back | Suspend the automation before the revert |
+| A chart change does not reach dev or prod | The cluster runs the old templates | `ChartVersion`: raise the version in `charts/atmos/Chart.yaml` with every template change |
+| No central logs | Logs of deleted pods lost | `kubectl logs --previous`; metrics in Grafana |
+| Community Grafana dashboards older than the tools | Some panels empty | Alerts do not depend on dashboards |

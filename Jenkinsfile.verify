@@ -52,8 +52,9 @@ def openReleasePullRequest() {
   if (env.VERIFY_ENV != 'dev') {
     return
   }
+  // GitHub returns an empty list with line breaks inside ("[\n\n]"), so spaces are removed before the check.
   def open = githubApi('GET', '/pulls?state=open&base=main&head=Kernel-Club:develop')
-  if (open == '[]') {
+  if (open.replaceAll('\\s', '') == '[]') {
     githubApi('POST', '/pulls', [
       title: 'Release develop to prod', head: 'develop', base: 'main',
       body: 'Opened by Dev-Verify after a green check of dev (' + readFile('deployed-version.txt').trim() + ').\n\n' +

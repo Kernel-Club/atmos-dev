@@ -110,3 +110,21 @@ redis/
 *.db
 *.sqlite
 *.sqlite3
+
+# CI reports and scanner caches
+coverage.xml
+*.sarif
+.scannerwork/
+.sonar/
+.tool-home/
+.trivy-cache/
+.atmos-k8s/
+*-image.tar
+
+# Verification after a deploy (Jenkinsfile.verify)
+e2e/node_modules/
+e2e/playwright-report/
+e2e/test-results/
+e2e/playwright-results.xml
+deployed-version.txt
+zap/

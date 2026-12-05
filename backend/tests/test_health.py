@@ -18,6 +18,13 @@ def test_health():
     assert response.json() == {"status": "ok"}
 
 
+def test_version_outside_an_image():
+    response = client.get("/api/version")
+
+    assert response.status_code == 200
+    assert response.json() == {"version": "dev"}
+
+
 @patch(
     "app.services.weather.save_weather_history",
     new_callable=AsyncMock,

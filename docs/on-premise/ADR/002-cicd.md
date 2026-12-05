@@ -17,7 +17,7 @@ Atmos requires an on-premise CI/CD process that:
 - **Registry:** Nexus Repository (Docker hosted repository) on the `nexus-traefik` VM, reached as `nexus.atmos.lan:5000` over HTTPS through Traefik.
 - **CD:** Flux with image automation in the cluster (GitOps, pull model).
 
-The Jenkins platform (image, plugins, configuration as code) lives in `atmos-jenkins`. The `Jenkinsfile` lives in `atmos-dev`, next to the code it builds; Jenkins checks out `develop` over HTTPS without a credential, because the repository is public. Builds start by SCM polling, because GitHub webhooks cannot reach the home network.
+The Jenkins platform (image, plugins, configuration as code) lives in `atmos-jenkins`. The `Jenkinsfile` lives in `atmos-dev`, next to the code it builds; Jenkins checks out `develop` over HTTPS without a credential, because the repository is public. Builds start by SCM polling, because GitHub webhooks cannot reach the home network. The checks after a deploy start by a webhook that Flux calls inside the home network.
 
 Each part lives in its own repository:
 
@@ -25,10 +25,10 @@ Each part lives in its own repository:
 |---|---|
 | Install Docker, Nexus, Traefik (`nexus-traefik`) and Docker, Jenkins (`jenkins`), run as Docker containers by Ansible; admin passwords in Ansible Vault | `atmos-ansible` (`roles/docker/`, `roles/nexus/`, `roles/traefik/`, `roles/jenkins/`) |
 | Jenkins platform: image, plugins, configuration as code | `atmos-jenkins` (`Dockerfile`, `plugins.txt`, `casc/`) |
-| CI pipeline: lint, tests, image build, tagging, push to Nexus | `atmos-dev` (`Jenkinsfile`) |
+| CI pipeline: security checks, lint, tests, image build and scan, tagging, push to Nexus; checks after a deploy | `atmos-dev` (`Jenkinsfile`, `Jenkinsfile.verify`, `e2e/`) |
 | CD: Flux, image automation, Helm chart | `atmos-k8s` (`clusters/atmos/`, `charts/atmos/`) |
 
-Flow: commit to `develop` → Jenkins (lint, tests, build) → push to Nexus → Flux sees the new tag → Flux commits it to `atmos-k8s` → Flux upgrades the Helm release. Jenkins does CI, Flux does CD. Jenkins has no kubeconfig and no access to `atmos-k8s`.
+Flow: commit to `develop` → Jenkins (lint, tests, build) → push to Nexus → Flux sees the new tag → Flux commits it to `atmos-k8s` → Flux upgrades the Helm release → Flux calls Jenkins, which checks the running version. Jenkins does CI, Flux does CD. Jenkins has no kubeconfig and no access to `atmos-k8s`.
 
 ### Image tags
 
@@ -47,7 +47,7 @@ Flux writes the new tag into `spec.values` of the HelmRelease. The tag is not ke
 |---|---|
 | Jenkins | read `atmos-dev`; push to Nexus |
 | Cluster nodes and Flux | pull from Nexus |
-| Flux | read and write `atmos-k8s` only (GitHub App of the organization) |
+| Flux | read and write `atmos-k8s` only (token of the bot account `atmos-bot13`) |
 
 ### Rollback
 
@@ -77,8 +77,9 @@ Suspend the image update automation, revert the tag commit in `atmos-k8s`, and r
 - **Positive:** the cluster pulls its state; no inbound access from CI to the cluster.
 - **Trade-off:** a build starts up to one polling interval after the commit.
 - **Trade-off:** the registry uses a self-signed certificate. The CA must be trusted by Docker on `jenkins`, by k3s on the nodes and by Flux.
-- **Trade-off:** Flux writes to `atmos-k8s` through a GitHub App (deploy keys are turned off by the policy of the organization). The App is installed only on that repository with contents read and write; Flux gets a token for one hour at a time from its private key, so no long-lived token is stored.
+- **Trade-off:** Flux writes to `atmos-k8s` with a fine-grained token of the bot account `atmos-bot13` (deploy keys are turned off by the policy of the organization; native GitHub integrations such as GitHub Apps are not used by the on-premise platform). The token is limited to `atmos-k8s` and Contents read and write, approved by an owner and expires (at most 366 days, policy of the organization), so it must be rotated. A GitHub App would issue tokens for one hour only; this is the price of not depending on a native integration.
 - **Trade-off:** a rollback needs two steps (suspend automation, revert).
 - **Trade-off:** Jenkins builds with the Docker socket of `jenkins`, which gives it root rights on that VM. Jenkins is reachable only through Traefik: `ufw` accepts port 8080 only from `nexus-traefik`.
 - **Trade-off:** the version comes from the commit count of `develop`. Rewriting the history of `develop` (force push) would lower it, so `develop` is changed only through Pull Requests.
 - **Trade-off:** the `Jenkinsfile` uses credential IDs (`nexus-push`) defined in `atmos-jenkins`; renaming one needs a change in both repositories.
+- **Trade-off:** the webhook from Flux is the only path from the cluster into Jenkins. Traefik allows it only from the cluster nodes and Jenkins checks its token; it can only start the checks, not change anything.

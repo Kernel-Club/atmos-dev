@@ -66,10 +66,10 @@ On `nexus-traefik` and `jenkins`, Ansible runs the containers directly; no orche
 - All four servers run all the time; the application keeps running if `jenkins` is stopped.
 
 **Rebuild:**
-- **Whole platform:** restore the `clean` snapshots or run `vagrant destroy` and `vagrant up`, then `site.yml`. Jenkins comes back with its job and starts the first build by itself (Nexus is empty, the application cannot start without images). Secrets of the cluster are not in Git, so then by hand:
+- **Whole platform:** restore the `clean` snapshots or run `vagrant destroy` and `vagrant up`, then `site.yml`. Jenkins comes back with its jobs and `develop-ci` starts the first build by itself (Nexus is empty, the application cannot start without images). Secrets of the cluster are not in Git, so then by hand:
   1. Create the Kubernetes Secrets (README of `atmos-k8s`; the platform ones from Ansible Vault).
-  2. Bootstrap Flux with a new short-lived token, switch it to the GitHub App and revoke the token; Flux installs the application and monitoring from `atmos-k8s`.
-- **Only `jenkins`:** run `site.yml`. The job comes back by itself; image versions are counted from Git, so they keep growing.
+  2. Bootstrap Flux with a new short-lived token, switch it to the token of the bot account `atmos-bot13` and revoke the bootstrap token; Flux installs the application and monitoring from `atmos-k8s`.
+- **Only `jenkins`:** run `site.yml`. The jobs come back by themselves; image versions are counted from Git, so they keep growing.
 - **Only `nexus-traefik`:** running pods continue, but Nexus is empty. Run `site.yml` and start one Jenkins build. The Nexus users come from Ansible Vault, so the credentials in Jenkins and the cluster stay valid.
 - **Only `k8s-w1`:** run `kubectl delete node k8s-w1` first, otherwise k3s rejects the new node (old node password).
 - **`k8s-cp`:** a new control plane is a new cluster: rebuild both nodes, repeat steps 3 and 4.
@@ -87,7 +87,7 @@ Host RAM: 15.8 GB; about 11 GB are available for the servers. VirtualBox reserve
 | `k8s-w1` | 2 | 3.5 GB | 64 GB | — |
 | **Total** | **8 of 8** | **11.5 GB** | **256 GB (dynamic)** | |
 
-Every server needs 2 vCPUs: with one vCPU the box kernel hangs early in boot. The servers are idle most of the time, so 8 vCPUs on 8 host threads are acceptable. The disks come from the box: 64 GB each, dynamically allocated, so they use only what is written. They are on drive D: (about 110 GB free); the planned use at full load is about 140 GB, so free disk space is watched.
+Every server needs 2 vCPUs: with one vCPU the box kernel hangs early in boot. The servers are idle most of the time, so 8 vCPUs on 8 host threads are acceptable. The disks come from the box: 64 GB each, dynamically allocated, so they use only what is written. Inside, the installer of the box gave the root volume (`/`, LVM) only 31 GB; the other 31 GB stay free in the volume group `ubuntu-vg` and can be added to `/` when needed (checked on `jenkins`; all servers use the same box). They are on drive D: (about 110 GB free); the planned use at full load is about 140 GB, so free disk space is watched.
 
 | Server | Component | RAM (limit) | Disk |
 |---|---|---:|---:|
@@ -99,7 +99,7 @@ Every server needs 2 vCPUs: with one vCPU the box kernel hangs early in boot. Th
 | `jenkins` | Ubuntu, node-exporter | 0.4 GB | 10 GB |
 | | Docker Engine | 0.2 GB | 20 GB (images, build cache) |
 | | Jenkins (JVM heap 768 MB) | 1 GB | 5 GB |
-| | Image build (peak) | 0.8 GB | — |
+| | Image build and check tools (one at a time) | measured peak: 99 % of RAM and the full swap (2026-11-28) | — |
 | | **Total / free** | **2.4 / 0.1 GB** | **35 / 29 GB** |
 
 | Node | RAM | OS + k3s | Pods (memory limit) | Free |
@@ -109,7 +109,7 @@ Every server needs 2 vCPUs: with one vCPU the box kernel hangs early in boot. Th
 
 Every pod has a memory request and limit and a CPU request (no CPU limits), because the scheduler places pods by their requests. MongoDB and Prometheus are pinned to `k8s-w1` (`nodeSelector`), because local-path keeps their data on one node. Node disks: OS 10 GB, images 10–20 GB, volumes on `k8s-w1` 10 GB (MongoDB 5, Prometheus 5), the rest is free.
 
-**Review after one week in Grafana:** if Jenkins is killed by OOM, move 0.5 GB from `k8s-w1` to `jenkins`; if `k8s-w1` always has more than 1 GB free, give it to another server; if the Nexus blob store grows, remove old tags by hand (Nexus Community has no "keep the last N versions" cleanup).
+**Review after one week in Grafana:** the check tools already use all RAM and swap of `jenkins` (see [risks.md](risks.md)); if Jenkins is killed by OOM, limit the memory of the tool containers or move RAM from a server with a measured surplus; if `k8s-w1` always has more than 1 GB free, give it to another server; if the Nexus blob store grows, remove old tags by hand (Nexus Community has no "keep the last N versions" cleanup).
 
 ## 4. Network
 
@@ -170,6 +170,8 @@ SSH from the Mac to every server (port 22) is not drawn.
 | Containers outside the cluster | Docker Engine, containers run by Ansible | `nexus-traefik`, `jenkins` |
 | Reverse proxy | Traefik container, host network, file configuration | `nexus-traefik` |
 | CI, image build | Jenkins container built from `atmos-jenkins` (pinned plugins, configuration as code, one executor), Docker Engine | `jenkins` |
+| Checks before publishing | Gitleaks (secrets), Trivy (dependencies, configuration, images), SonarQube Cloud (code, quality gate); tool images pinned by digest | `jenkins`, SonarQube Cloud |
+| Checks after a deploy | Smoke tests (Python), Playwright (browser), ZAP baseline (passive security scan) | `jenkins` |
 | Image registry | Nexus Repository (Community), Docker hosted repository, weekly tasks for unused data; old tags removed by hand | `nexus-traefik` |
 | Packaging, GitOps | Helm chart `charts/atmos/`, Flux with image automation | `atmos-k8s`, cluster |
 | Firewall | `ufw` on every server; NetworkPolicy in the cluster | servers, cluster |
@@ -183,27 +185,32 @@ SSH from the Mac to every server (port 22) is not drawn.
 | Private CA key | Only on the Mac (`~/.atmos/pki`), with a backup outside the Mac |
 | OpenWeather key, MongoDB password, Flux registry credentials | Kubernetes Secrets created by hand |
 | Grafana admin password, Nexus metrics password, Telegram bot token | Ansible Vault in `atmos-ansible`, copied by hand into Kubernetes Secrets |
-| Private key of the GitHub App `atmos-flux` (write access to `atmos-k8s` only) | Ansible Vault in `atmos-ansible`, copied by hand into a Kubernetes Secret |
+| Git token of the bot account `atmos-bot13` for Flux (fine-grained: `atmos-k8s` only, Contents read and write, expires) | Ansible Vault in `atmos-ansible`, copied by hand into a Kubernetes Secret |
 | GitHub token for the Flux bootstrap | used once, then revoked |
+| SonarQube Cloud token, token of the webhook that starts `develop-cd-checks` | Ansible Vault in `atmos-ansible`; the webhook address with its token is copied by hand into a Kubernetes Secret for Flux |
 
-Nexus has separate users: Jenkins can push; the cluster and Flux can only pull; Prometheus can only read the metrics. The metrics of Jenkins and Nexus are read through Traefik over HTTPS; the Jenkins path `/prometheus` answers without login, so Traefik allows it only from the cluster nodes. The main choices are explained in [ADR-001 Platform](ADR/001-platform-k3s.md), [ADR-002 CI/CD](ADR/002-cicd.md) and [ADR-003 Ingress](ADR/003-ingress-traefik.md).
+Nexus has separate users: Jenkins can push; the cluster and Flux can only pull; Prometheus can only read the metrics. The metrics of Jenkins and Nexus are read through Traefik over HTTPS; the Jenkins path `/prometheus` answers without login, so Traefik allows it only from the cluster nodes. The webhook path `/generic-webhook-trigger` (Flux starts the checks after a deploy) is also allowed only from the cluster nodes, and Jenkins checks its token. The main choices are explained in [ADR-001 Platform](ADR/001-platform-k3s.md), [ADR-002 CI/CD](ADR/002-cicd.md) and [ADR-003 Ingress](ADR/003-ingress-traefik.md).
 
-**Alerts** (rules in `monitoring/prometheus-values.yaml` of `atmos-k8s`): a target does not answer, less than 15 % free disk (servers and host PC), memory above 90 % for 10 minutes (servers; the host PC is full by design), a node not Ready, a pod restarting in a loop, the platform certificate expiring in less than 30 days, a failed Jenkins build. Alertmanager sends one message per problem and server, a reminder every 4 hours while it lasts and a message when it is resolved.
+**Alerts** (rules in `clusters/atmos/monitoring/prometheus.yaml` of `atmos-k8s`): a target does not answer, less than 15 % free disk (servers and host PC), memory above 90 % for 10 minutes (servers; the host PC is full by design), a node not Ready, a pod restarting in a loop, the platform certificate expiring in less than 30 days, a failed Jenkins build. Alertmanager sends one message per problem and server, a reminder every 4 hours while it lasts and a message when it is resolved.
 
 ## 6. Delivery flow
 
 | Step | Where | What happens |
 |---|---|---|
 | 1 | GitHub | A Pull Request is merged into `develop` of `atmos-dev` |
-| 2 | Jenkins (`jenkins`) | SCM polling finds the new commit (GitHub webhooks cannot reach the home network) |
-| 3 | Jenkins (`jenkins`) | The `Jenkinsfile` from `atmos-dev` runs lint and tests, then Docker builds the backend and frontend images |
+| 2 | Jenkins (`jenkins`) | SCM polling of the job `develop-ci` finds the new commit (GitHub webhooks cannot reach the home network) |
+| 3 | Jenkins (`jenkins`) | The `Jenkinsfile` from `atmos-dev` checks secrets, runs lint and tests, checks dependencies and configuration, runs the code analysis, builds the images and scans them; a failed check stops the build before Nexus |
 | 4 | Nexus (`nexus-traefik`) | Jenkins pushes the images with the tag `<MAJOR.MINOR>.<commit count>-<short commit>`, for example `1.0.87-04d80be`; a published tag is never pushed again |
 | 5 | Flux (cluster) | Flux scans Nexus and selects the highest version (semver image policy on `MAJOR.MINOR.PATCH`) |
 | 6 | GitHub | Flux commits the new tag to `main` of `atmos-k8s` |
-| 7 | Cluster | Flux upgrades the Helm release; the nodes pull the new images; the pods are replaced |
-| 8 | Browser | `http://atmos.lan`: Traefik routes `/api` to the backend and `/` to the frontend |
+| 7 | Cluster | Flux upgrades the Helm release; the nodes pull the new images; Helm waits until the new pods are ready |
+| 8 | Flux → Jenkins | After a successful upgrade, Flux calls the webhook of Jenkins (alert `atmos-deployed` in `atmos-k8s`) |
+| 9 | Jenkins (`jenkins`) | The job `develop-cd-checks` (`Jenkinsfile.verify`) checks the running version: smoke tests, Playwright, ZAP baseline; a failure alerts in Telegram |
+| 10 | Browser | `http://atmos.lan`: Traefik routes `/api` to the backend and `/` to the frontend, with security headers |
 
 - Jenkins does CI, Flux does CD. Jenkins has no kubeconfig and no access to `atmos-k8s`; every deployed version is a commit there.
+- Jenkins jobs (`atmos-jenkins`): `develop-ci` (every change of `develop`, publishes images), `test-ci-branches` (manual check of a test branch, no images published), `develop-cd-checks` (after every deploy).
+- Accepted findings are recorded with a reason: `.trivyignore.yaml` in `atmos-dev` and `atmos-k8s` (with a review date) and `e2e/zap-rules.conf`.
 - The tags are in `spec.values` of the HelmRelease, not in `charts/atmos/values.yaml`: the deployed version of every image is in one file next to the other Flux objects.
 - **Rollback:** `flux suspend image update`, revert the tag commit, resume after the fix.
 - **Status:** `flux get helmreleases` and `flux get images all`.
@@ -228,4 +235,4 @@ Nexus has separate users: Jenkins can push; the cluster and Flux can only pull; 
 
 Rule: a change to a server goes to `atmos-ansible`, a change to Jenkins itself to `atmos-jenkins`, a change to the build to the `Jenkinsfile` in `atmos-dev`, a change to what runs in the cluster to `atmos-k8s`. k3s itself is installed by Ansible; `atmos-k8s` holds only the workloads.
 
-Ansible deploys a pinned release tag of `atmos-jenkins`: it builds the image on `jenkins` and passes the secrets from Ansible Vault; Jenkins applies its configuration at every start, so changes in the web interface do not last. The job reads the `Jenkinsfile` from `develop` of `atmos-dev` over HTTPS; the repository is public, so no GitHub credential is needed. See also [branching-model.md](branching-model.md) and [risks.md](risks.md).
+Ansible deploys a pinned release tag of `atmos-jenkins`: it builds the image on `jenkins` and passes the secrets from Ansible Vault; Jenkins applies its configuration at every start, so changes in the web interface do not last. The jobs read `Jenkinsfile` and `Jenkinsfile.verify` from `atmos-dev` over HTTPS; the repository is public, so no GitHub credential is needed. See also [branching-model.md](branching-model.md) and [risks.md](risks.md).

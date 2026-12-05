@@ -1,4 +1,4 @@
-// Verification of the deployed Atmos (US-07). Job develop-cd-checks (atmos-jenkins): started by Flux
+// Verification of the deployed Atmos (US-07). Job Dev-Verify (atmos-jenkins): started by Flux
 // after a successful upgrade of the HelmRelease (webhook), or by hand. Helm waits until the new pods
 // are ready, so the new version already answers when this pipeline starts.
 // A failure (FAILURE) alerts in Telegram (JenkinsBuildFailed); ZAP warnings only make it UNSTABLE.

@@ -112,7 +112,6 @@ http://localhost:8000/health
 ## Application
 
 You can:
-
 - Search for weather by city
 - View current weather information
 - View previous weather searches
